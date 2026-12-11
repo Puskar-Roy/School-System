@@ -1,43 +1,90 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { Edit2, ExternalLink, Plus, Search, Trash2, X } from "lucide-react";
-import toast from "react-hot-toast";
+import { Bell, Filter, Link2, Plus, Edit2, Search, Trash2, X } from "lucide-react";
+import toast from 'react-hot-toast';
 import { apiErrorMessage } from "@/lib/apiError";
-import { Tooltip } from "@/components/ui/tooltip";
-import {
-    useGetNoticesQuery,
-    useCreateNoticeMutation,
-    useUpdateNoticeMutation,
-    useDeleteNoticeMutation,
-    type NoticeTag,
-    type Notice,
-} from "@/redux/api/operationsApi";
+import { useGetNoticesQuery, useCreateNoticeMutation, useUpdateNoticeMutation, useDeleteNoticeMutation, NoticeTag, Notice } from "@/redux/api/operationsApi";
 
-type Category = Exclude<NoticeTag, "ALL_NOTICES">;
+const TAG_TO_LABEL: Record<NoticeTag, string> = {
+    ALL_NOTICES: "All Notices",
+    GENERAL: "General",
+    HOLIDAYS: "Holidays",
+    EVENTS: "Events",
+    EXAMS: "Exams",
+    EMERGENCY: "Emergency",
+};
 
-const CATEGORIES: { tag: Category; label: string; dot: string }[] = [
-    { tag: "GENERAL", label: "General", dot: "bg-gray-400" },
-    { tag: "HOLIDAYS", label: "Holidays", dot: "bg-emerald-500" },
-    { tag: "EVENTS", label: "Events", dot: "bg-sky-500" },
-    { tag: "EXAMS", label: "Exams", dot: "bg-violet-500" },
-    { tag: "EMERGENCY", label: "Emergency", dot: "bg-red-600" },
-];
+const LABEL_TO_TAG: Record<string, NoticeTag> = {
+    "All Notices": "ALL_NOTICES",
+    General: "GENERAL",
+    Holidays: "HOLIDAYS",
+    Events: "EVENTS",
+    Exams: "EXAMS",
+    Emergency: "EMERGENCY",
+};
+
+// Keyed by the notice tag, which is what getCategoryColor looks up.
+const TAG_COLORS: Record<NoticeTag, string> = {
+    HOLIDAYS: "bg-emerald-50 text-emerald-700 border border-emerald-100",
+    EXAMS: "bg-purple-50 text-purple-700 border border-purple-100",
+    EVENTS: "bg-orange-50 text-orange-700 border border-orange-100",
+    EMERGENCY: "bg-red-50 text-red-700 border border-red-100",
+    GENERAL: "bg-blue-50 text-blue-700 border border-blue-100",
+    ALL_NOTICES: "bg-rose-50 text-rose-700 border border-rose-100",
+};
+
+const TAG_LIST: NoticeTag[] = ["ALL_NOTICES", "GENERAL", "HOLIDAYS", "EVENTS", "EXAMS", "EMERGENCY"];
+
+// A coloured left edge per category, so the kinds of notice are easy to tell apart at a glance.
+const TAG_EDGE: Record<NoticeTag, string> = {
+    HOLIDAYS: "border-l-emerald-500",
+    EXAMS: "border-l-purple-500",
+    EVENTS: "border-l-orange-500",
+    EMERGENCY: "border-l-red-500",
+    GENERAL: "border-l-blue-500",
+    ALL_NOTICES: "border-l-blue-500",
+};
 
 // Older notices may carry the legacy ALL_NOTICES tag; they are shown and filtered as General.
-const categoryOf = (tag: NoticeTag): Category => (tag === "ALL_NOTICES" ? "GENERAL" : tag);
-const categoryMeta = (tag: NoticeTag) => CATEGORIES.find((c) => c.tag === categoryOf(tag)) ?? CATEGORIES[0];
+const categoryOf = (tag: NoticeTag): NoticeTag => (tag === "ALL_NOTICES" ? "GENERAL" : tag);
 
-const EASE_OUT = [0.22, 1, 0.36, 1] as const;
-const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500";
-const iconBtn = `inline-flex h-8 w-8 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 active:scale-95 motion-safe:transition ${focusRing}`;
-const inputClass = "w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 placeholder:text-gray-400 hover:border-gray-400 focus:border-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-500/30 motion-safe:transition";
-
-function startOfDay(d: Date) {
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+function isValidUrl(value: string) {
+    try {
+        const u = new URL(value);
+        return u.protocol === "http:" || u.protocol === "https:";
+    } catch {
+        return false;
+    }
 }
 
+function formatDate(dateStr: string) {
+    try {
+        return new Date(dateStr).toLocaleDateString("en-IN", {
+            day: "2-digit",
+            month: "2-digit",
+            year: "numeric",
+        });
+    } catch {
+        return dateStr;
+    }
+}
+
+function formatTime(dateStr: string) {
+    try {
+        return new Date(dateStr).toLocaleTimeString("en-IN", {
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: true,
+        });
+    } catch {
+        return "";
+    }
+}
+
+const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
+// "Today", "Yesterday", or the full date, used to group the list by day.
 function dayLabel(dateStr: string) {
     const d = new Date(dateStr);
     const now = new Date();
@@ -52,30 +99,19 @@ function dayLabel(dateStr: string) {
     });
 }
 
-const timeLabel = (dateStr: string) =>
-    new Date(dateStr).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true });
+type NoticeForm = {
+    title: string;
+    tag: NoticeTag;
+    content: string;
+    link: string;
+};
 
-function isValidUrl(value: string) {
-    try {
-        const u = new URL(value);
-        return u.protocol === "http:" || u.protocol === "https:";
-    } catch {
-        return false;
-    }
-}
-
-function hostname(value: string) {
-    try {
-        return new URL(value).hostname.replace(/^www\./, "");
-    } catch {
-        return value;
-    }
-}
-
-type NoticeForm = { title: string; tag: Category; content: string; link: string };
 const emptyForm: NoticeForm = { title: "", tag: "GENERAL", content: "", link: "" };
 
-function NoticeItem({
+const getCategoryColor = (tag: NoticeTag) => TAG_COLORS[categoryOf(tag)] ?? "bg-blue-50 text-blue-700 border border-blue-100";
+
+/** One notice. `preview` is the read-only copy shown beside the composer. */
+function NoticeCard({
     notice,
     highlight = false,
     preview = false,
@@ -88,82 +124,72 @@ function NoticeItem({
     onEdit?: () => void;
     onDelete?: () => void;
 }) {
-    const reduceMotion = useReducedMotion();
-    const meta = categoryMeta(notice.tag);
-    const emergency = meta.tag === "EMERGENCY";
-    const title = notice.title.trim() || "Untitled notice";
-
+    const title = notice.title.trim();
+    const content = notice.content.trim();
     return (
-        <motion.article
-            initial={highlight && !reduceMotion ? { backgroundColor: "rgba(255,241,242,1)" } : false}
-            animate={{ backgroundColor: "rgba(255,241,242,0)" }}
-            transition={{ duration: 2.4, delay: 0.5, ease: "easeOut" }}
-            className="relative grid gap-x-6 gap-y-1 px-6 py-5 sm:grid-cols-[5rem_minmax(0,1fr)]"
-        >
-            {emergency && <span aria-hidden="true" className="absolute inset-y-0 left-0 w-1 bg-red-600" />}
-            <time dateTime={notice.createdAt} className="text-sm text-gray-500 tabular-nums sm:pt-0.5">
-                {timeLabel(notice.createdAt)}
-            </time>
-            <div className="min-w-0">
-                <div className="flex items-start justify-between gap-4">
-                    <h3 className={`text-base font-semibold ${notice.title.trim() ? "text-gray-900" : "text-gray-500"}`}>{title}</h3>
-                    {!preview && (
-                        <div className="-mr-2 -mt-1 flex shrink-0 items-center gap-0.5">
-                            <Tooltip content="Edit notice" side="top">
-                                <button type="button" onClick={onEdit} aria-label={`Edit “${title}”`} className={iconBtn}>
-                                    <Edit2 size={15} aria-hidden="true" />
-                                </button>
-                            </Tooltip>
-                            <Tooltip content="Delete notice" side="top">
-                                <button
-                                    type="button"
-                                    onClick={onDelete}
-                                    aria-label={`Delete “${title}”`}
-                                    className={`${iconBtn} hover:bg-red-50 hover:text-red-700`}
-                                >
-                                    <Trash2 size={15} aria-hidden="true" />
-                                </button>
-                            </Tooltip>
-                        </div>
-                    )}
+        <div className={`group border border-l-4 ${TAG_EDGE[categoryOf(notice.tag)]} rounded-xl p-4 sm:p-5 transition-all duration-700 hover:shadow-sm relative ${highlight ? "border-rose-200 bg-rose-50" : preview ? "border-gray-100 bg-white" : "border-gray-100 hover:bg-gray-50"}`}>
+            <div className="flex items-start justify-between mb-3">
+                <div className={`space-y-1 flex-1 min-w-0 ${preview ? "" : "pr-24 sm:pr-16"}`}>
+                    <div className="flex items-center space-x-3 flex-wrap gap-1">
+                        <h3 className="font-bold text-gray-800">{notice.senderName}</h3>
+                        <span className={`text-xs px-2.5 py-0.5 rounded-full font-semibold ${getCategoryColor(notice.tag)}`}>
+                            {TAG_TO_LABEL[categoryOf(notice.tag)] ?? notice.tag}
+                        </span>
+                    </div>
+                    <p className={`text-sm font-medium break-words ${title ? "text-gray-600" : "text-gray-500"}`}>{title || "Untitled notice"}</p>
                 </div>
-                <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500">
-                    <span className={`inline-flex items-center gap-1.5 font-medium ${emergency ? "text-red-700" : "text-gray-700"}`}>
-                        <span aria-hidden="true" className={`h-2 w-2 rounded-full ${meta.dot}`} />
-                        {meta.label}
-                    </span>
-                    <span>Posted by {notice.senderName}</span>
-                </p>
-                <p className={`mt-3 max-w-prose whitespace-pre-line text-sm leading-relaxed ${notice.content.trim() ? "text-gray-700" : "text-gray-500"}`}>
-                    {notice.content.trim() || "Your message will appear here."}
-                </p>
-                {notice.link && (
-                    <a
-                        href={notice.link}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={`mt-3 inline-flex items-center gap-1.5 rounded-sm text-sm font-medium text-rose-700 hover:text-rose-800 hover:underline underline-offset-4 ${focusRing}`}
-                    >
-                        <ExternalLink size={14} aria-hidden="true" />
-                        {hostname(notice.link)}
-                        <span className="sr-only">(opens in a new tab)</span>
-                    </a>
+            </div>
+            <p className={`text-sm leading-relaxed mb-4 break-words ${content ? "text-gray-600" : "text-gray-500"}`}>{content || "Your message will appear here."}</p>
+
+            {notice.link && (
+                <a
+                    href={notice.link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex max-w-full items-center gap-2 break-all text-sm text-blue-600 hover:text-blue-800 font-medium mb-3"
+                >
+                    <Link2 size={14} className="shrink-0" />
+                    {notice.link}
+                </a>
+            )}
+            <div className="flex flex-col">
+                <div className="text-right ml-4 shrink-0">
+                    <p className="text-xs text-gray-500 font-medium">{formatDate(notice.createdAt)}</p>
+                    <p className="text-xs text-gray-500">{formatTime(notice.createdAt)}</p>
+                </div>
+                {!preview && (
+                    <div className="absolute top-3 right-3 sm:top-5 sm:right-5 flex items-center gap-2">
+                        <button
+                            onClick={onEdit}
+                            aria-label={`Edit ${title || "notice"}`}
+                            className="inline-flex h-10 w-10 sm:h-auto sm:w-auto items-center justify-center sm:p-1.5 bg-rose-50 text-rose-600 rounded hover:bg-rose-100 transition-colors text-xs"
+                        >
+                            <Edit2 size={14} />
+                        </button>
+                        <button
+                            onClick={onDelete}
+                            aria-label={`Delete ${title || "notice"}`}
+                            className="inline-flex h-10 w-10 sm:h-auto sm:w-auto items-center justify-center sm:p-1.5 bg-red-50 text-red-600 rounded hover:bg-red-100 transition-colors text-xs"
+                        >
+                            <Trash2 size={14} />
+                        </button>
+                    </div>
                 )}
             </div>
-        </motion.article>
+        </div>
     );
 }
 
 export default function SuperAdminNoticeBoardPage() {
-    const reduceMotion = useReducedMotion();
-    const [filter, setFilter] = useState<Category | "ALL">("ALL");
-    const [search, setSearch] = useState("");
+    const [selectedCategory, setSelectedCategory] = useState("All Notices");
     const [showForm, setShowForm] = useState(false);
     const [editingNotice, setEditingNotice] = useState<Notice | null>(null);
-    const [deleteTarget, setDeleteTarget] = useState<Notice | null>(null);
+    const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
     const [form, setForm] = useState<NoticeForm>(emptyForm);
-    const [highlight, setHighlight] = useState<{ id: string; n: number } | null>(null);
-    const composerRef = useRef<HTMLElement>(null);
+    const [search, setSearch] = useState("");
+    // The notice that was just published or edited stays tinted for a moment so it is easy to spot.
+    const [highlightId, setHighlightId] = useState<string | null>(null);
+    const composerRef = useRef<HTMLDivElement>(null);
     const titleRef = useRef<HTMLInputElement>(null);
 
     const { data: notices = [], isLoading, isError, refetch } = useGetNoticesQuery();
@@ -171,47 +197,49 @@ export default function SuperAdminNoticeBoardPage() {
     const [updateNotice, { isLoading: isUpdating }] = useUpdateNoticeMutation();
     const [deleteNotice, { isLoading: isDeleting }] = useDeleteNoticeMutation();
 
-    const sorted = [...notices].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    const countFor = (tag: Category) => notices.filter((n) => categoryOf(n.tag) === tag).length;
-
-    const q = search.trim().toLowerCase();
-    const visible = sorted.filter(
-        (n) =>
-            (filter === "ALL" || categoryOf(n.tag) === filter) &&
-            (!q || [n.title, n.content, n.senderName].some((v) => v.toLowerCase().includes(q)))
-    );
-
-    const groups: { label: string; items: Notice[] }[] = [];
-    for (const n of visible) {
-        const label = dayLabel(n.createdAt);
-        const last = groups[groups.length - 1];
-        if (last?.label === label) last.items.push(n);
-        else groups.push({ label, items: [n] });
-    }
+    // Escape closes the delete confirmation.
+    useEffect(() => {
+        if (!showDeleteConfirm) return;
+        const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setShowDeleteConfirm(null); };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [showDeleteConfirm]);
 
     // Bring the composer into view and focus the title whenever it opens (new or edit).
     useEffect(() => {
         if (!showForm) return;
-        composerRef.current?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+        composerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
         titleRef.current?.focus({ preventScroll: true });
-    }, [showForm, editingNotice, reduceMotion]);
+    }, [showForm, editingNotice]);
 
-    // Escape closes the delete dialog.
+    // Drop the highlight after a couple of seconds.
     useEffect(() => {
-        if (!deleteTarget) return;
-        const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setDeleteTarget(null); };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [deleteTarget]);
+        if (!highlightId) return;
+        const t = setTimeout(() => setHighlightId(null), 2600);
+        return () => clearTimeout(t);
+    }, [highlightId]);
 
+    // Newest first, narrowed by category and by what was typed in the search box.
+    const sortedNotices = [...notices].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const q = search.trim().toLowerCase();
+    const filteredNotices = sortedNotices.filter(
+        (n) =>
+            (selectedCategory === "All Notices" || categoryOf(n.tag) === LABEL_TO_TAG[selectedCategory]) &&
+            (!q || [n.title, n.content, n.senderName].some((v) => v.toLowerCase().includes(q)))
+    );
+    const countFor = (tag: NoticeTag) => (tag === "ALL_NOTICES" ? notices.length : notices.filter((n) => categoryOf(n.tag) === tag).length);
+
+    const dayGroups: { label: string; items: Notice[] }[] = [];
+    for (const n of filteredNotices) {
+        const label = dayLabel(n.createdAt);
+        const last = dayGroups[dayGroups.length - 1];
+        if (last?.label === label) last.items.push(n);
+        else dayGroups.push({ label, items: [n] });
+    }
+
+    // The link is optional, but when given it must be a full http(s) address.
     const linkInvalid = form.link.trim() !== "" && !isValidUrl(form.link.trim());
     const canSubmit = form.title.trim() !== "" && form.content.trim() !== "" && !linkInvalid && !isCreating && !isUpdating;
-
-    const closeForm = () => {
-        setShowForm(false);
-        setEditingNotice(null);
-        setForm(emptyForm);
-    };
 
     const openCreate = () => {
         setEditingNotice(null);
@@ -225,399 +253,322 @@ export default function SuperAdminNoticeBoardPage() {
         setShowForm(true);
     };
 
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
+    const handleSubmit = async () => {
         if (!canSubmit) return;
-        const payload = {
-            title: form.title.trim(),
-            content: form.content.trim(),
-            tag: form.tag,
-            link: form.link.trim() || undefined,
-        };
+
         try {
             if (editingNotice) {
-                await updateNotice({ noticeId: editingNotice.id, data: { ...payload, senderName: editingNotice.senderName } }).unwrap();
-                setHighlight({ id: editingNotice.id, n: Date.now() });
-                toast.success("Changes saved.");
+                await updateNotice({
+                    noticeId: editingNotice.id,
+                    data: {
+                        title: form.title.trim(),
+                        content: form.content.trim(),
+                        senderName: editingNotice.senderName,
+                        tag: form.tag,
+                        link: form.link.trim() || undefined,
+                    },
+                }).unwrap();
+                setHighlightId(editingNotice.id);
+                toast.success("Notice updated successfully!");
             } else {
-                const created = await createNotice({ ...payload, senderName: "Super Admin" }).unwrap();
-                if (created?.id) setHighlight({ id: created.id, n: Date.now() });
-                setFilter("ALL");
+                const created = await createNotice({
+                    title: form.title.trim(),
+                    content: form.content.trim(),
+                    senderName: "Super Admin",
+                    tag: form.tag,
+                    link: form.link.trim() || undefined,
+                }).unwrap();
+                // Show the new notice even if a filter or search would have hidden it.
+                if (created?.id) setHighlightId(created.id);
+                setSelectedCategory("All Notices");
                 setSearch("");
-                toast.success("Notice published.");
+                toast.success("Notice broadcasted successfully!");
             }
-            closeForm();
+            setShowForm(false);
+            setForm(emptyForm);
+            setEditingNotice(null);
         } catch (err) {
-            toast.error(
-                apiErrorMessage(
-                    err,
-                    editingNotice ? "Couldn't save your changes. Check your connection and try again." : "Couldn't publish the notice. Check your connection and try again."
-                )
-            );
+            toast.error(apiErrorMessage(err, "Failed to save notice. Please try again."));
         }
     };
 
-    const handleDelete = async () => {
-        if (!deleteTarget) return;
+    const handleDelete = async (noticeId: string) => {
         try {
-            await deleteNotice(deleteTarget.id).unwrap();
-            if (editingNotice?.id === deleteTarget.id) closeForm();
-            setDeleteTarget(null);
-            toast.success("Notice deleted.");
+            await deleteNotice(noticeId).unwrap();
+            setShowDeleteConfirm(null);
+            toast.success("Notice deleted successfully!");
         } catch (err) {
-            toast.error(apiErrorMessage(err, "Couldn't delete the notice. Try again."));
+            toast.error(apiErrorMessage(err, "Failed to delete notice."));
         }
     };
-
-    const filters: { value: Category | "ALL"; label: string; count: number }[] = [
-        { value: "ALL", label: "All", count: notices.length },
-        ...CATEGORIES.map((c) => ({ value: c.tag, label: c.label, count: countFor(c.tag) })),
-    ];
 
     return (
-        <div className="max-w-7xl space-y-6">
-            <header className="flex flex-wrap items-end justify-between gap-4 border-b border-gray-200 pb-6">
+        <div className="space-y-6">
+            {/* Header */}
+            <div className="flex items-center justify-between gap-4">
                 <div>
-                    <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">Notice Board</h1>
-                    <p className="mt-1 text-sm text-gray-500">Notices published here appear in every portal.</p>
+                    <h1 className="text-3xl font-bold text-gray-800">Broadcast Notice Board</h1>
+                    <p className="text-gray-500 mt-1">Send notices to all portals</p>
                 </div>
                 <button
-                    type="button"
                     onClick={openCreate}
-                    className={`inline-flex h-10 items-center gap-2 rounded-lg bg-rose-600 px-4 text-sm font-medium text-white shadow-sm hover:bg-rose-700 active:scale-[0.97] motion-safe:transition ${focusRing} focus-visible:ring-offset-2`}
+                    className="flex shrink-0 items-center space-x-2 whitespace-nowrap bg-rose-600 text-white px-4 py-2 rounded-lg hover:bg-rose-700 transition-colors shadow-md hover:shadow-lg font-medium"
                 >
-                    <Plus size={18} aria-hidden="true" />
-                    New notice
+                    <Plus size={20} />
+                    <span>Create Notice</span>
                 </button>
-            </header>
+            </div>
 
-            {/* Composer with live preview */}
-            <AnimatePresence initial={false}>
-                {showForm && (
-                    <motion.section
-                        ref={composerRef}
-                        key="composer"
-                        aria-labelledby="composer-heading"
-                        initial={{ opacity: 0, y: -8 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -8 }}
-                        transition={{ duration: reduceMotion ? 0 : 0.22, ease: EASE_OUT }}
-                        className="scroll-mt-6 overflow-hidden rounded-xl border border-gray-200 bg-white"
-                    >
-                        <form onSubmit={handleSubmit}>
-                            <div className="flex items-center justify-between gap-4 border-b border-gray-100 px-6 py-4">
-                                <h2 id="composer-heading" className="text-base font-semibold text-gray-900">
-                                    {editingNotice ? "Edit notice" : "New notice"}
-                                </h2>
-                                <button type="button" onClick={closeForm} aria-label="Close" className={iconBtn}>
-                                    <X size={16} aria-hidden="true" />
-                                </button>
+            {/* Create / Edit Notice Form */}
+            {showForm && (
+                <div ref={composerRef} className="scroll-mt-6 bg-white rounded-xl shadow-md border-t-4 border-rose-600 p-6">
+                    <h2 className="text-xl font-bold text-gray-800 mb-4">
+                        {editingNotice ? "Edit Notice" : "Create Broadcast Notice"}
+                    </h2>
+                    <div className="space-y-4">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div>
+                                <label htmlFor="notice-title" className="block text-sm font-semibold text-gray-700 mb-2">
+                                    Notice Title <span className="text-red-500">*</span>
+                                </label>
+                                <input
+                                    ref={titleRef}
+                                    id="notice-title"
+                                    type="text"
+                                    value={form.title}
+                                    onChange={(e) => setForm({ ...form, title: e.target.value })}
+                                    placeholder="Enter notice title..."
+                                    className="w-full border rounded p-2 text-gray-900 placeholder-gray-500 focus:ring focus:ring-rose-500 focus:outline-none"
+                                />
                             </div>
-
-                            <div className="grid lg:grid-cols-2">
-                                <div className="space-y-5 px-6 py-5">
-                                    <div>
-                                        <label htmlFor="notice-title" className="mb-1.5 block text-sm font-medium text-gray-700">Title</label>
-                                        <input
-                                            ref={titleRef}
-                                            id="notice-title"
-                                            type="text"
-                                            value={form.title}
-                                            onChange={(e) => setForm({ ...form, title: e.target.value })}
-                                            placeholder="e.g. School closed on Friday for Diwali"
-                                            className={inputClass}
-                                        />
-                                    </div>
-
-                                    <fieldset>
-                                        <legend className="mb-1.5 block text-sm font-medium text-gray-700">Category</legend>
-                                        <div className="flex flex-wrap gap-2">
-                                            {CATEGORIES.map((c) => (
-                                                <label key={c.tag} className="cursor-pointer">
-                                                    <input
-                                                        type="radio"
-                                                        name="notice-category"
-                                                        value={c.tag}
-                                                        checked={form.tag === c.tag}
-                                                        onChange={() => setForm({ ...form, tag: c.tag })}
-                                                        className="peer sr-only"
-                                                    />
-                                                    <span className="inline-flex h-8 items-center gap-2 rounded-full border border-gray-300 bg-white px-3 text-sm text-gray-700 hover:border-gray-400 peer-checked:border-gray-900 peer-checked:bg-gray-900 peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-rose-500 peer-focus-visible:ring-offset-2 motion-safe:transition">
-                                                        <span aria-hidden="true" className={`h-2 w-2 rounded-full ${c.dot}`} />
-                                                        {c.label}
-                                                    </span>
-                                                </label>
-                                            ))}
-                                        </div>
-                                    </fieldset>
-
-                                    <div>
-                                        <label htmlFor="notice-content" className="mb-1.5 block text-sm font-medium text-gray-700">Message</label>
-                                        <textarea
-                                            id="notice-content"
-                                            value={form.content}
-                                            onChange={(e) => setForm({ ...form, content: e.target.value })}
-                                            placeholder="What should students, parents and staff know?"
-                                            rows={5}
-                                            className={`${inputClass} resize-y leading-relaxed`}
-                                        />
-                                    </div>
-
-                                    <div>
-                                        <label htmlFor="notice-link" className="mb-1.5 block text-sm font-medium text-gray-700">
-                                            Link <span className="font-normal text-gray-500">(optional)</span>
-                                        </label>
-                                        <input
-                                            id="notice-link"
-                                            type="url"
-                                            inputMode="url"
-                                            value={form.link}
-                                            onChange={(e) => setForm({ ...form, link: e.target.value })}
-                                            placeholder="https://"
-                                            aria-invalid={linkInvalid}
-                                            aria-describedby={linkInvalid ? "notice-link-error" : undefined}
-                                            className={`${inputClass} ${linkInvalid ? "border-red-400 focus:border-red-500 focus:ring-red-500/30" : ""}`}
-                                        />
-                                        {linkInvalid && (
-                                            <p id="notice-link-error" className="mt-1.5 text-xs text-red-700">
-                                                Enter a full link starting with https://
-                                            </p>
-                                        )}
-                                    </div>
-                                </div>
-
-                                <div className="border-t border-gray-100 bg-gray-50 px-6 py-5 lg:border-l lg:border-t-0">
-                                    <p className="mb-2 text-sm font-medium text-gray-700">Preview</p>
-                                    <div aria-live="polite" className="-mx-1 overflow-hidden rounded-lg border border-gray-200 bg-white">
-                                        <NoticeItem
-                                            preview
-                                            notice={{
-                                                title: form.title,
-                                                content: form.content,
-                                                senderName: editingNotice?.senderName ?? "Super Admin",
-                                                link: form.link.trim() && !linkInvalid ? form.link.trim() : null,
-                                                tag: form.tag,
-                                                createdAt: editingNotice?.createdAt ?? new Date().toISOString(),
-                                            }}
-                                        />
-                                    </div>
-                                </div>
+                            <div>
+                                <label htmlFor="notice-category" className="block text-sm font-semibold text-gray-700 mb-2">
+                                    Category <span className="text-red-500">*</span>
+                                </label>
+                                <select
+                                    id="notice-category"
+                                    value={form.tag}
+                                    onChange={(e) => setForm({ ...form, tag: e.target.value as NoticeTag })}
+                                    className="w-full px-4 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-rose-500 focus:border-rose-500 focus:outline-none"
+                                >
+                                    {TAG_LIST.filter(t => t !== "ALL_NOTICES").map((tag) => (
+                                        <option key={tag} value={tag}>{TAG_TO_LABEL[tag]}</option>
+                                    ))}
+                                </select>
                             </div>
+                        </div>
 
-                            <div className="flex flex-wrap items-center justify-end gap-3 border-t border-gray-100 px-6 py-4">
-                                <button
-                                    type="button"
-                                    onClick={closeForm}
-                                    className={`inline-flex h-9 items-center rounded-lg border border-gray-300 bg-white px-4 text-sm font-medium text-gray-700 hover:bg-gray-50 active:scale-[0.97] motion-safe:transition ${focusRing}`}
-                                >
-                                    Cancel
-                                </button>
-                                <button
-                                    type="submit"
-                                    disabled={!canSubmit}
-                                    className={`inline-flex h-9 items-center rounded-lg bg-rose-600 px-4 text-sm font-medium text-white hover:bg-rose-700 active:scale-[0.97] disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-500 disabled:active:scale-100 motion-safe:transition ${focusRing} focus-visible:ring-offset-2`}
-                                >
-                                    {editingNotice ? (isUpdating ? "Saving…" : "Save changes") : (isCreating ? "Publishing…" : "Publish notice")}
-                                </button>
+                        <div>
+                            <label htmlFor="notice-content" className="block text-sm font-semibold text-gray-700 mb-2">
+                                Message <span className="text-red-500">*</span>
+                            </label>
+                            <textarea
+                                id="notice-content"
+                                value={form.content}
+                                onChange={(e) => setForm({ ...form, content: e.target.value })}
+                                placeholder="Enter notice message..."
+                                rows={4}
+                                className="w-full px-4 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-rose-500 focus:border-rose-500 focus:outline-none resize-none text-gray-900"
+                            />
+                        </div>
+
+                        <div>
+                            <label htmlFor="notice-link" className="block text-sm font-semibold text-gray-700 mb-2">
+                                External Link (Optional)
+                            </label>
+                            <input
+                                id="notice-link"
+                                type="url"
+                                value={form.link}
+                                onChange={(e) => setForm({ ...form, link: e.target.value })}
+                                placeholder="https://..."
+                                aria-invalid={linkInvalid}
+                                aria-describedby={linkInvalid ? "notice-link-error" : undefined}
+                                className={`w-full px-4 py-2 border rounded-lg focus:ring-2 focus:outline-none text-gray-900 placeholder-gray-500 ${linkInvalid ? "border-red-400 focus:ring-red-500 focus:border-red-500" : "border-gray-200 focus:ring-rose-500 focus:border-rose-500"}`}
+                            />
+                            {linkInvalid && (
+                                <p id="notice-link-error" className="mt-1 text-xs text-red-600">
+                                    Enter a full link starting with https://
+                                </p>
+                            )}
+                        </div>
+
+                        {/* Live preview of how the notice will appear */}
+                        <div>
+                            <p className="block text-sm font-semibold text-gray-700 mb-2">Preview</p>
+                            <div aria-live="polite" className="rounded-xl bg-gray-50 p-3">
+                                <NoticeCard
+                                    preview
+                                    notice={{
+                                        title: form.title,
+                                        content: form.content,
+                                        senderName: editingNotice?.senderName ?? "Super Admin",
+                                        link: form.link.trim() && !linkInvalid ? form.link.trim() : null,
+                                        tag: form.tag,
+                                        createdAt: editingNotice?.createdAt ?? new Date().toISOString(),
+                                    }}
+                                />
                             </div>
-                        </form>
-                    </motion.section>
-                )}
-            </AnimatePresence>
+                        </div>
 
-            <section aria-label="Published notices" className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-                <div className="flex flex-col gap-3 border-b border-gray-200 px-6 py-3 lg:flex-row lg:items-center lg:justify-between">
-                    <div role="group" aria-label="Filter by category" className="-mx-1 flex gap-1 overflow-x-auto px-1 py-0.5">
-                        {filters.map((f) => {
-                            const active = filter === f.value;
-                            return (
-                                <button
-                                    key={f.value}
-                                    type="button"
-                                    aria-pressed={active}
-                                    onClick={() => setFilter(f.value)}
-                                    className={`relative inline-flex h-8 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium motion-safe:transition-colors ${focusRing} ${active ? "text-gray-900" : "text-gray-500 hover:text-gray-800 hover:bg-gray-50"}`}
-                                >
-                                    {active && (
-                                        <motion.span
-                                            layoutId="notice-filter"
-                                            className="absolute inset-0 rounded-md bg-gray-100"
-                                            transition={reduceMotion ? { duration: 0 } : { type: "spring", stiffness: 500, damping: 40 }}
-                                        />
-                                    )}
-                                    <span className="relative">{f.label}</span>
-                                    <span className={`relative text-xs tabular-nums ${active ? "text-gray-700" : "text-gray-500"}`}>
-                                        {isLoading ? "…" : f.count}
-                                    </span>
-                                </button>
-                            );
-                        })}
+                        <div className="flex justify-end space-x-3 pt-4 border-t border-gray-200">
+                            <button
+                                onClick={() => { setShowForm(false); setEditingNotice(null); setForm(emptyForm); }}
+                                className="px-6 py-2 border-2 border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors font-medium"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                onClick={handleSubmit}
+                                disabled={!canSubmit}
+                                className={`px-6 py-2 rounded-lg font-medium transition-colors ${
+                                    canSubmit
+                                        ? "bg-rose-600 text-white hover:bg-rose-700"
+                                        : "bg-gray-200 text-gray-500 cursor-not-allowed"
+                                }`}
+                            >
+                                {editingNotice ? (isUpdating ? "Saving..." : "Save Changes") : (isCreating ? "Broadcasting..." : "Broadcast Notice")}
+                            </button>
+                        </div>
                     </div>
+                </div>
+            )}
 
-                    <div className="relative lg:w-72">
-                        <Search size={16} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" />
-                        <label htmlFor="notice-search" className="sr-only">Search notices</label>
+            {/* Delete Confirmation Modal */}
+            {showDeleteConfirm && (
+                <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+                    <div role="alertdialog" aria-modal="true" aria-labelledby="delete-notice-heading" aria-describedby="delete-notice-body" className="bg-white rounded-xl shadow-xl w-full max-w-md flex max-h-[90dvh] flex-col overflow-hidden">
+                        <h3 id="delete-notice-heading" className="shrink-0 px-6 pt-6 text-lg font-bold text-gray-800">Delete Notice</h3>
+                        <p id="delete-notice-body" className="min-h-0 flex-1 overflow-y-auto px-6 py-3 text-gray-600">Are you sure you want to delete this notice? This action cannot be undone.</p>
+                        <div className="shrink-0 flex flex-wrap justify-end gap-3 px-6 pb-6 pt-2">
+                            <button
+                                onClick={() => setShowDeleteConfirm(null)}
+                                className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 font-medium"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                onClick={() => handleDelete(showDeleteConfirm)}
+                                disabled={isDeleting}
+                                className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 font-medium disabled:opacity-50"
+                            >
+                                {isDeleting ? "Deleting..." : "Delete"}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Notice Board */}
+            <div className="bg-white rounded-xl shadow-md border-t-4 border-rose-600">
+                <div className="p-6 border-b border-gray-100 flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-center space-x-3">
+                        <div className="bg-rose-50 p-2 rounded-lg text-rose-600">
+                            <Bell size={24} />
+                        </div>
+                        <h2 className="text-xl font-bold text-gray-800">All Broadcast Notices</h2>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                    <div className="relative">
+                        <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" />
                         <input
-                            id="notice-search"
                             type="search"
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
                             onKeyDown={(e) => { if (e.key === "Escape") setSearch(""); }}
-                            placeholder="Search notices"
-                            className={`${inputClass} h-9 py-0 pl-9 pr-9 [&::-webkit-search-cancel-button]:appearance-none`}
+                            placeholder="Search notices..."
+                            aria-label="Search notices"
+                            className="w-full min-h-10 sm:w-64 pl-10 pr-9 py-2 bg-white border border-gray-200 rounded-lg text-sm text-gray-700 focus:ring-2 focus:ring-rose-500 focus:border-rose-500 focus:outline-none shadow-sm [&::-webkit-search-cancel-button]:appearance-none"
                         />
                         {search && (
                             <button
-                                type="button"
                                 onClick={() => setSearch("")}
                                 aria-label="Clear search"
-                                className={`absolute right-1.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-gray-500 hover:bg-gray-100 hover:text-gray-700 ${focusRing}`}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-gray-500 hover:text-gray-700 rounded"
                             >
-                                <X size={14} aria-hidden="true" />
+                                <X size={14} />
                             </button>
                         )}
                     </div>
+                    <div className="relative">
+                        <Filter size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" />
+                        <select
+                            value={selectedCategory}
+                            aria-label="Filter by category"
+                            onChange={(e) => setSelectedCategory(e.target.value)}
+                            className="min-h-10 pl-10 pr-4 py-2 bg-white border border-gray-200 rounded-lg text-sm text-gray-700 focus:ring-2 focus:ring-rose-500 focus:border-rose-500 focus:outline-none appearance-none transition-all hover:border-rose-300 shadow-sm"
+                        >
+                            {TAG_LIST.map((tag) => (
+                                <option key={tag} value={TAG_TO_LABEL[tag]}>{TAG_TO_LABEL[tag]}{isLoading ? "" : ` (${countFor(tag)})`}</option>
+                            ))}
+                        </select>
+                    </div>
+                    </div>
                 </div>
 
-                {isLoading ? (
-                    <div aria-hidden="true" className="divide-y divide-gray-100">
-                        {[0, 1, 2].map((i) => (
-                            <div key={i} className="grid gap-x-6 gap-y-2 px-6 py-5 sm:grid-cols-[5rem_minmax(0,1fr)]">
-                                <span className="h-4 w-14 rounded bg-gray-100 motion-safe:animate-pulse" />
-                                <div className="space-y-2">
-                                    <span className="block h-4 w-2/5 rounded bg-gray-100 motion-safe:animate-pulse" />
-                                    <span className="block h-3 w-1/4 rounded bg-gray-100 motion-safe:animate-pulse" />
-                                    <span className="block h-3.5 w-4/5 rounded bg-gray-100 motion-safe:animate-pulse" />
-                                </div>
+                <div className="p-6 space-y-4">
+                    {isLoading ? (
+                        <div className="flex justify-center py-12">
+                            <div className="w-8 h-8 border-4 border-rose-500 border-t-transparent rounded-full animate-spin" />
+                        </div>
+                    ) : isError ? (
+                        <div className="text-center py-12">
+                            <p className="text-gray-700 font-medium">Notices couldn&apos;t be loaded.</p>
+                            <p className="text-gray-500 text-sm mt-1">It might be a temporary problem — try again in a moment.</p>
+                            <button
+                                onClick={() => refetch()}
+                                className="mt-4 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 font-medium text-sm"
+                            >
+                                Try again
+                            </button>
+                        </div>
+                    ) : filteredNotices.length > 0 ? (
+                        dayGroups.map((group) => (
+                            <section key={group.label} aria-label={group.label} className="space-y-3">
+                                <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">{group.label}</h3>
+                                {group.items.map((notice) => (
+                                    <NoticeCard
+                                        key={notice.id}
+                                        notice={notice}
+                                        highlight={highlightId === notice.id}
+                                        onEdit={() => openEdit(notice)}
+                                        onDelete={() => setShowDeleteConfirm(notice.id)}
+                                    />
+                                ))}
+                            </section>
+                        ))
+                    ) : (
+                        <div className="text-center py-12">
+                            <div className="bg-gray-50 w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4 text-gray-300">
+                                <Bell size={32} />
                             </div>
-                        ))}
-                    </div>
-                ) : isError ? (
-                    <div className="px-6 py-14 text-center">
-                        <p className="text-sm font-medium text-gray-900">Notices couldn&apos;t be loaded.</p>
-                        <p className="mt-1 text-sm text-gray-500">It might be a temporary problem — try again in a moment.</p>
-                        <button
-                            type="button"
-                            onClick={() => refetch()}
-                            className={`mt-4 inline-flex h-9 items-center rounded-lg border border-gray-300 bg-white px-3 text-sm font-medium text-gray-700 hover:bg-gray-50 active:scale-[0.97] motion-safe:transition ${focusRing}`}
-                        >
-                            Try again
-                        </button>
-                    </div>
-                ) : groups.length === 0 ? (
-                    <div className="px-6 py-14 text-center">
-                        {notices.length === 0 ? (
-                            <>
-                                <p className="text-sm font-medium text-gray-900">No notices yet.</p>
-                                <p className="mt-1 text-sm text-gray-500">Publish the first one and it will appear in every portal.</p>
+                            <p className="text-gray-500 font-medium">
+                                {q
+                                    ? `No notices match "${search.trim()}"${selectedCategory !== "All Notices" ? ` in ${selectedCategory}` : ""}`
+                                    : selectedCategory === "All Notices"
+                                        ? "No notices broadcasted yet"
+                                        : `No notices in ${selectedCategory} category`}
+                            </p>
+                            {notices.length === 0 ? (
                                 <button
-                                    type="button"
                                     onClick={openCreate}
-                                    className={`mt-4 inline-flex h-9 items-center gap-2 rounded-lg bg-rose-600 px-3 text-sm font-medium text-white hover:bg-rose-700 active:scale-[0.97] motion-safe:transition ${focusRing} focus-visible:ring-offset-2`}
+                                    className="mt-4 inline-flex items-center gap-2 px-4 py-2 bg-rose-600 text-white rounded-lg hover:bg-rose-700 font-medium text-sm"
                                 >
-                                    <Plus size={16} aria-hidden="true" />
-                                    New notice
+                                    <Plus size={16} />
+                                    Create the first notice
                                 </button>
-                            </>
-                        ) : (
-                            <>
-                                <p className="text-sm font-medium text-gray-900">
-                                    {q
-                                        ? `No notices match “${search.trim()}”${filter !== "ALL" ? ` in ${categoryMeta(filter).label}` : ""}.`
-                                        : `No ${categoryMeta(filter as Category).label.toLowerCase()} notices.`}
-                                </p>
+                            ) : (
                                 <button
-                                    type="button"
-                                    onClick={() => { setSearch(""); setFilter("ALL"); }}
-                                    className={`mt-4 inline-flex h-9 items-center rounded-lg border border-gray-300 bg-white px-3 text-sm font-medium text-gray-700 hover:bg-gray-50 active:scale-[0.97] motion-safe:transition ${focusRing}`}
+                                    onClick={() => { setSearch(""); setSelectedCategory("All Notices"); }}
+                                    className="mt-4 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 font-medium text-sm"
                                 >
                                     Show all notices
                                 </button>
-                            </>
-                        )}
-                    </div>
-                ) : (
-                    groups.map((g, gi) => (
-                        <section key={g.label} aria-label={g.label}>
-                            <h2 className={`border-b border-gray-100 bg-gray-50 px-6 py-2 text-xs font-semibold text-gray-600 ${gi > 0 ? "border-t" : ""}`}>
-                                {g.label}
-                            </h2>
-                            <ul className="divide-y divide-gray-100">
-                                <AnimatePresence initial={false}>
-                                    {g.items.map((n) => (
-                                        <motion.li
-                                            key={n.id}
-                                            layout={!reduceMotion}
-                                            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
-                                            transition={{ duration: reduceMotion ? 0 : 0.22, ease: EASE_OUT }}
-                                            className="overflow-hidden"
-                                        >
-                                            <NoticeItem
-                                                key={highlight?.id === n.id ? `${n.id}-${highlight.n}` : n.id}
-                                                notice={n}
-                                                highlight={highlight?.id === n.id}
-                                                onEdit={() => openEdit(n)}
-                                                onDelete={() => setDeleteTarget(n)}
-                                            />
-                                        </motion.li>
-                                    ))}
-                                </AnimatePresence>
-                            </ul>
-                        </section>
-                    ))
-                )}
-            </section>
-
-            {/* Delete confirmation */}
-            <AnimatePresence>
-                {deleteTarget && (
-                    <motion.div
-                        key="delete-backdrop"
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        transition={{ duration: reduceMotion ? 0 : 0.15 }}
-                        onClick={() => setDeleteTarget(null)}
-                        className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/40 p-4"
-                    >
-                        <motion.div
-                            role="alertdialog"
-                            aria-modal="true"
-                            aria-labelledby="delete-heading"
-                            aria-describedby="delete-body"
-                            initial={reduceMotion ? false : { opacity: 0, scale: 0.96 }}
-                            animate={{ opacity: 1, scale: 1 }}
-                            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96 }}
-                            transition={{ duration: reduceMotion ? 0 : 0.18, ease: EASE_OUT }}
-                            onClick={(e) => e.stopPropagation()}
-                            className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl"
-                        >
-                            <h2 id="delete-heading" className="text-base font-semibold text-gray-900">Delete this notice?</h2>
-                            <p id="delete-body" className="mt-2 text-sm leading-relaxed text-gray-600">
-                                “{deleteTarget.title}” will be removed from every portal. This can&apos;t be undone.
-                            </p>
-                            <div className="mt-6 flex justify-end gap-3">
-                                <button
-                                    type="button"
-                                    autoFocus
-                                    onClick={() => setDeleteTarget(null)}
-                                    className={`inline-flex h-9 items-center rounded-lg border border-gray-300 bg-white px-4 text-sm font-medium text-gray-700 hover:bg-gray-50 active:scale-[0.97] motion-safe:transition ${focusRing}`}
-                                >
-                                    Cancel
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={handleDelete}
-                                    disabled={isDeleting}
-                                    className={`inline-flex h-9 items-center rounded-lg bg-red-600 px-4 text-sm font-medium text-white hover:bg-red-700 active:scale-[0.97] disabled:cursor-wait disabled:opacity-70 motion-safe:transition ${focusRing} focus-visible:ring-red-500 focus-visible:ring-offset-2`}
-                                >
-                                    {isDeleting ? "Deleting…" : "Delete notice"}
-                                </button>
-                            </div>
-                        </motion.div>
-                    </motion.div>
-                )}
-            </AnimatePresence>
+                            )}
+                        </div>
+                    )}
+                </div>
+            </div>
         </div>
     );
 }
