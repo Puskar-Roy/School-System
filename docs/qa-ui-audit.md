@@ -1,3 +1,5 @@
+> **Note (Dec 2026):** this audit was made against the November 2026 redesign, which has since been reverted to the original UI (see `docs/portal-ui-standard.md`). Its findings about behaviour, copy and the backend still apply; its notes about the redesigned look do not.
+
 # MLZS full-site QA & UI/UX audit
 
 **Date:** 11 November 2026 · **Build:** frontend `main` (dev-Ind merged) + backend `master` (PR #31) · **Status:** triaged with the team's decisions — each finding is tagged **Fix now**, **High**, **Fixed**, or **Accepted** (deliberate behaviour, no change planned), and marked **`FE`** (frontend repo), **`BE`** (backend repo) or **`FE+BE`** for where the fix lives.
