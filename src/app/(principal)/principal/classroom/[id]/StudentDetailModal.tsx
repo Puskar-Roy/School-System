@@ -1,255 +1,475 @@
 "use client";
 
+import { X, User, BookOpen, DollarSign, CheckCircle, XCircle, AlertCircle, Loader2, Pencil } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import toast from "react-hot-toast";
-import { AlertCircle, CheckCircle2, CircleDashed, RefreshCw } from "lucide-react";
+import toast from 'react-hot-toast';
 import { useGetStudentDetailQuery, useUpdateExamEligibilityMutation, type StudentDetailResponse } from "@/redux/api/accountsApi";
-import { Dialog, DialogHeader } from "@/components/ui/dialog";
-import { EmptyState, Skeleton, Tabs, errorMessage, focusRing, initials, inr, longDate, secondaryBtn } from "@/components/principal/ui";
+import { useUpdateStudentAcademicMutation, useUpdateStudentPersonalMutation } from "@/redux/api/principalApi";
+import { apiErrorMessage } from "@/lib/apiError";
+import { emailIssue, phoneIssue } from "@/lib/validation";
+import ModalShell from "@/components/principal/ModalShell";
 
-type Tab = "details" | "fees";
+export type StudentTab = 'personal' | 'academic' | 'fees';
 
+const rupees = (n: number | null | undefined) => (typeof n === "number" ? `₹${n.toLocaleString("en-IN")}` : "N/A");
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-/** Student record in a dialog (a bottom sheet on phones). Open while studentId is set. */
+const panel = "bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[90dvh] overflow-hidden flex flex-col";
+
 export default function StudentDetailModal({
     studentId,
     onClose,
     onStudentUpdate,
+    initialTab = 'personal',
 }: {
-    studentId: string | null;
+    studentId: string;
     onClose: () => void;
     onStudentUpdate?: () => void;
+    initialTab?: StudentTab;
 }) {
+    const [activeTab, setActiveTab] = useState<StudentTab>(initialTab);
+    const [editing, setEditing] = useState(false);
+    const { data: student, isLoading, error, refetch } = useGetStudentDetailQuery({ studentId });
+
+    const tabs = [
+        { id: 'personal' as StudentTab, label: 'Personal', short: 'Personal', icon: User },
+        { id: 'academic' as StudentTab, label: 'Academic & Eligibility', short: 'Eligibility', icon: BookOpen },
+        { id: 'fees' as StudentTab, label: 'Fees', short: 'Fees', icon: DollarSign },
+    ];
+
+    if (isLoading) {
+        return (
+            <ModalShell label="Student details" onClose={onClose}>
+                <div className={`${panel} items-center justify-center p-12`}>
+                    <Loader2 size={48} className="motion-safe:animate-spin text-purple-600 mb-4" />
+                    <p className="text-gray-600 font-medium">Loading student details...</p>
+                </div>
+            </ModalShell>
+        );
+    }
+
+    if (error || !student) {
+        return (
+            <ModalShell label="Student details" onClose={onClose}>
+                <div className={`${panel} items-center justify-center p-8 sm:p-12`}>
+                    <XCircle size={48} className="text-red-500 mb-4" />
+                    <p className="text-gray-600 font-medium">Failed to load student details</p>
+                    <p className="mt-1 text-sm text-gray-500 text-center">{apiErrorMessage(error, "Check your connection and try again.")}</p>
+                    <div className="mt-4 flex gap-3">
+                        <button onClick={() => refetch()} className="min-h-10 px-6 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700">
+                            Try again
+                        </button>
+                        <button onClick={onClose} className="min-h-10 px-6 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300">
+                            Close
+                        </button>
+                    </div>
+                </div>
+            </ModalShell>
+        );
+    }
+
+    const saved = () => {
+        setEditing(false);
+        refetch();
+        onStudentUpdate?.();
+    };
+
     return (
-        <Dialog open={!!studentId} onClose={onClose} labelledBy="student-detail-title" className="sm:max-w-2xl">
-            {studentId && <StudentDetailBody studentId={studentId} onClose={onClose} onStudentUpdate={onStudentUpdate} />}
-        </Dialog>
+        <ModalShell label={`Details of ${student.fullName}`} onClose={onClose}>
+            <div className={panel}>
+                {/* Header */}
+                <div className="shrink-0 bg-purple-600 text-white p-4 sm:p-6">
+                    <div className="flex items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                            {student.classRoll != null && (
+                                <span className="flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-lg bg-white/15 leading-none">
+                                    <span className="text-[10px] uppercase tracking-wide text-purple-100">Roll</span>
+                                    <span className="text-lg font-bold">{student.classRoll}</span>
+                                </span>
+                            )}
+                            <div className="min-w-0">
+                                <h2 className="text-xl sm:text-2xl font-bold truncate">{student.fullName}</h2>
+                                <p className="text-purple-100 text-sm mt-0.5 truncate">
+                                    {student.classroom?.name || 'N/A'} • Adm. {student.admissionNumber}
+                                </p>
+                            </div>
+                        </div>
+                        <button onClick={onClose} aria-label="Close" className="flex h-10 w-10 shrink-0 items-center justify-center text-white hover:bg-white/20 rounded-lg transition">
+                            <X size={24} />
+                        </button>
+                    </div>
+                </div>
+
+                {/* Tabs */}
+                <div className="shrink-0 border-b border-gray-200 bg-gray-50">
+                    <div role="tablist" aria-label="Student record" className="flex gap-1 p-2 overflow-x-auto">
+                        {tabs.map((tab) => {
+                            const Icon = tab.icon;
+                            return (
+                                <button
+                                    key={tab.id}
+                                    role="tab"
+                                    aria-selected={activeTab === tab.id}
+                                    onClick={() => { setActiveTab(tab.id); setEditing(false); }}
+                                    className={`flex min-h-10 shrink-0 items-center gap-2 px-3 sm:px-4 py-2 rounded-lg font-medium transition whitespace-nowrap ${activeTab === tab.id
+                                        ? 'bg-white text-purple-600 shadow-sm'
+                                        : 'text-gray-600 hover:bg-white/50'
+                                        }`}
+                                >
+                                    <Icon size={18} />
+                                    <span className="sm:hidden">{tab.short}</span>
+                                    <span className="hidden sm:inline">{tab.label}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+
+                {/* Content */}
+                <div role="tabpanel" className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+                    {activeTab === 'personal' && (editing
+                        ? <EditDetails student={student} onCancel={() => setEditing(false)} onSaved={saved} />
+                        : <PersonalTab student={student} onEdit={() => setEditing(true)} />)}
+                    {activeTab === 'academic' && <AcademicTab student={student} onChanged={saved} />}
+                    {activeTab === 'fees' && <FeesTab student={student} />}
+                </div>
+
+                {/* Footer */}
+                {!editing && (
+                    <div className="shrink-0 border-t border-gray-200 p-4 sm:p-6 bg-gray-50">
+                        <div className="flex justify-end">
+                            <button
+                                onClick={onClose}
+                                className="min-h-10 px-6 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-colors font-medium"
+                            >
+                                Close
+                            </button>
+                        </div>
+                    </div>
+                )}
+            </div>
+        </ModalShell>
     );
 }
 
-function StudentDetailBody({ studentId, onClose, onStudentUpdate }: { studentId: string; onClose: () => void; onStudentUpdate?: () => void }) {
-    const [tab, setTab] = useState<Tab>("details");
-    const { data: student, isLoading, isError, error, refetch } = useGetStudentDetailQuery({ studentId });
-    const [updateEligibility, { isLoading: updating }] = useUpdateExamEligibilityMutation();
+// ─── Read-only details ──────────────────────────────────────────────────
 
-    const toggleEligibility = async () => {
-        if (!student) return;
-        const next = !student.examEligibility;
+function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+    return (
+        <section className="py-5 first:pt-0 last:pb-0">
+            <div className="mb-3 flex items-center justify-between gap-3">
+                <h3 className="text-sm font-semibold uppercase tracking-wider text-gray-500">{title}</h3>
+                {action}
+            </div>
+            <dl className="grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2">{children}</dl>
+        </section>
+    );
+}
+
+function Item({ label, value, wide }: { label: string; value: string | null | undefined; wide?: boolean }) {
+    return (
+        <div className={`min-w-0 ${wide ? "sm:col-span-2" : ""}`}>
+            <dt className="text-xs font-medium text-gray-500">{label}</dt>
+            <dd className={`mt-0.5 break-words ${value ? "text-gray-900" : "text-gray-400"}`}>{value || "Not added"}</dd>
+        </div>
+    );
+}
+
+const sentence = (s: string | null | undefined) => (s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : null);
+
+function PersonalTab({ student, onEdit }: { student: StudentDetailResponse; onEdit: () => void }) {
+    return (
+        <div className="divide-y divide-gray-100">
+            <Section
+                title="Basic information"
+                action={
+                    <button onClick={onEdit} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-purple-300 px-3 text-sm font-medium text-purple-600 hover:bg-purple-50 transition-colors">
+                        <Pencil size={15} />
+                        Edit details
+                    </button>
+                }
+            >
+                <Item label="Full name" value={student.fullName} />
+                <Item label="Date of birth" value={student.dob ? new Date(student.dob).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : null} />
+                <Item label="Gender" value={sentence(student.gender)} />
+                <Item label="Transport" value={student.transportOpted ? "Uses school transport" : "Doesn't use school transport"} />
+            </Section>
+            <Section title="Contact">
+                <Item label="Primary contact" value={student.primaryContact} />
+                <Item label="Secondary contact" value={student.secondaryContact} />
+                <Item label="Contact email" value={student.email} />
+                <Item label="Address" value={student.residentialAddress} wide />
+            </Section>
+            <Section title="Parent / guardian">
+                <Item label="Name" value={student.parentName} />
+                <Item label="Contact" value={student.parentContact} />
+            </Section>
+            <Section title="Classroom">
+                <Item label="Class" value={student.classroom?.name} />
+                <Item label="Class roll" value={student.classRoll != null ? String(student.classRoll) : null} />
+                <Item label="Admission number" value={student.admissionNumber} />
+                <Item label="Admission roll" value={student.rollNumber} />
+            </Section>
+        </div>
+    );
+}
+
+// ─── Editing (existing PATCH /principal/students/:id/personal and /academic) ──
+
+const fieldCls = "mt-1 min-h-10 w-full rounded-lg border border-gray-300 px-3 py-2 text-gray-900 focus:outline-none focus:border-purple-600 focus:ring-2 focus:ring-purple-600/20";
+const labelCls = "block text-sm font-semibold text-gray-700";
+
+function EditDetails({ student, onCancel, onSaved }: { student: StudentDetailResponse; onCancel: () => void; onSaved: () => void }) {
+    const [updatePersonal, { isLoading: savingPersonal }] = useUpdateStudentPersonalMutation();
+    const [updateAcademic, { isLoading: savingAcademic }] = useUpdateStudentAcademicMutation();
+    const initial = {
+        fullName: student.fullName ?? "",
+        dob: student.dob ? String(student.dob).slice(0, 10) : "",
+        gender: student.gender ?? "",
+        primaryContact: student.primaryContact ?? "",
+        secondaryContact: student.secondaryContact ?? "",
+        email: student.email ?? "",
+        residentialAddress: student.residentialAddress ?? "",
+        parentName: student.parentName ?? "",
+        parentContact: student.parentContact ?? "",
+    };
+    const [form, setForm] = useState(initial);
+    const set = (key: keyof typeof initial) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setForm({ ...form, [key]: e.target.value });
+    const saving = savingPersonal || savingAcademic;
+
+    const save = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const issues: Array<[string, string | null]> = [
+            ["Full name", form.fullName.trim() ? null : "Enter the student's full name."],
+            ["Primary contact", phoneIssue(form.primaryContact) ?? (form.primaryContact.trim() ? null : "Enter a contact number.")],
+            ["Secondary contact", phoneIssue(form.secondaryContact)],
+            ["Contact email", form.email.trim() ? emailIssue(form.email) : null],
+            ["Parent contact", phoneIssue(form.parentContact)],
+        ];
+        const first = issues.find(([, issue]) => issue);
+        if (first) {
+            toast.error(`${first[0]}: ${first[1]}`);
+            return;
+        }
+        // Send only what changed, so untouched fields are never overwritten.
+        const changed = (key: keyof typeof initial) => form[key].trim() !== initial[key].trim();
+        const personal: Record<string, string> = {};
+        for (const key of ["fullName", "dob", "gender", "primaryContact", "secondaryContact", "email", "residentialAddress"] as const) if (changed(key)) personal[key] = form[key].trim();
+        const academic: Record<string, string> = {};
+        for (const key of ["parentName", "parentContact"] as const) if (changed(key)) academic[key] = form[key].trim();
+        if (Object.keys(personal).length === 0 && Object.keys(academic).length === 0) {
+            toast("No changes to save.");
+            onCancel();
+            return;
+        }
         try {
-            await updateEligibility({ studentId, examEligibility: next }).unwrap();
-            toast.success(next ? `${student.fullName} is now eligible for exams.` : `${student.fullName} is no longer eligible for exams.`);
-            refetch();
-            onStudentUpdate?.();
+            if (Object.keys(personal).length) await updatePersonal({ studentId: student.studentId, data: personal }).unwrap();
+            if (Object.keys(academic).length) await updateAcademic({ studentId: student.studentId, data: academic }).unwrap();
+            toast.success(`${form.fullName.trim()}'s details saved.`);
+            onSaved();
         } catch (err) {
-            toast.error(errorMessage(err, "Couldn't change exam eligibility. Try again in a moment."));
+            toast.error(apiErrorMessage(err, "Details not saved. Check them and try again."));
         }
     };
 
     return (
-        <>
-            <DialogHeader
-                id="student-detail-title"
-                title={student?.fullName ?? (isError ? "Student record" : "Loading student…")}
-                subtitle={student ? `${student.admissionNumber}, ${student.classroom?.name ?? "No class"}` : undefined}
-                leading={
-                    <span aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-purple-50 text-sm font-semibold text-purple-700 ring-1 ring-purple-100">
-                        {student ? initials(student.fullName) : ""}
-                    </span>
-                }
-                onClose={onClose}
-                accent="purple"
-            />
-
-            {isLoading ? (
-                <div className="space-y-4 px-6 py-6" aria-label="Loading student">
-                    <Skeleton className="block h-16 w-full rounded-lg" />
-                    <div className="grid gap-4 sm:grid-cols-2">
-                        {Array.from({ length: 6 }, (_, i) => (
-                            <span key={i} className="space-y-2">
-                                <Skeleton className="block h-3 w-20" />
-                                <Skeleton className="block h-4 w-36" />
-                            </span>
-                        ))}
-                    </div>
+        <form onSubmit={save} noValidate className="space-y-6">
+            <div>
+                <h3 className="mb-3 text-sm font-semibold uppercase tracking-wider text-gray-500">Basic information</h3>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <label className={`${labelCls} sm:col-span-2`}>Full name <span className="text-red-500">*</span><input value={form.fullName} onChange={set("fullName")} className={fieldCls} /></label>
+                    <label className={labelCls}>Date of birth<input type="date" value={form.dob} onChange={set("dob")} max={new Date().toISOString().slice(0, 10)} className={fieldCls} /></label>
+                    <label className={labelCls}>Gender
+                        <select value={form.gender} onChange={set("gender")} className={fieldCls}>
+                            <option value="">Not added</option>
+                            <option value="MALE">Male</option>
+                            <option value="FEMALE">Female</option>
+                            <option value="OTHER">Other</option>
+                            {form.gender && !["MALE", "FEMALE", "OTHER"].includes(form.gender) && <option value={form.gender}>{form.gender}</option>}
+                        </select>
+                    </label>
                 </div>
-            ) : isError || !student ? (
-                <EmptyState
-                    icon={<AlertCircle size={36} />}
-                    title="This student's record couldn't be loaded"
-                    hint={errorMessage(error, "Check your connection and try again.")}
-                    action={
-                        <button type="button" onClick={() => refetch()} className={secondaryBtn}>
-                            <RefreshCw size={16} aria-hidden="true" />
-                            Try again
-                        </button>
-                    }
-                />
-            ) : (
-                <>
-                    <div className="border-b border-gray-200 px-6">
-                        <Tabs<Tab>
-                            label="Student record"
-                            value={tab}
-                            onChange={setTab}
-                            layoutId="principal-student-detail-tab"
-                            tabs={[
-                                { key: "details", label: "Details" },
-                                { key: "fees", label: "Fees" },
-                            ]}
-                        />
-                    </div>
-                    <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5" role="tabpanel" aria-label={tab === "details" ? "Details" : "Fees"}>
-                        {tab === "details" ? <DetailsTab student={student} updating={updating} onToggle={toggleEligibility} /> : <FeesTab student={student} />}
-                    </div>
-                </>
-            )}
-
-            <div className="flex justify-end border-t border-gray-200 px-6 py-4">
-                <button type="button" onClick={onClose} className={secondaryBtn}>
-                    Close
-                </button>
             </div>
-        </>
+            <div>
+                <h3 className="mb-3 text-sm font-semibold uppercase tracking-wider text-gray-500">Contact</h3>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <label className={labelCls}>Primary contact <span className="text-red-500">*</span><input type="tel" value={form.primaryContact} onChange={set("primaryContact")} className={fieldCls} /></label>
+                    <label className={labelCls}>Secondary contact<input type="tel" value={form.secondaryContact} onChange={set("secondaryContact")} className={fieldCls} /></label>
+                    <label className={`${labelCls} sm:col-span-2`}>Contact email<input type="email" value={form.email} onChange={set("email")} className={fieldCls} /></label>
+                    <label className={`${labelCls} sm:col-span-2`}>Address<textarea rows={2} value={form.residentialAddress} onChange={set("residentialAddress")} className={fieldCls} /></label>
+                </div>
+            </div>
+            <div>
+                <h3 className="mb-3 text-sm font-semibold uppercase tracking-wider text-gray-500">Parent / guardian</h3>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <label className={labelCls}>Name<input value={form.parentName} onChange={set("parentName")} className={fieldCls} /></label>
+                    <label className={labelCls}>Contact<input type="tel" value={form.parentContact} onChange={set("parentContact")} className={fieldCls} /></label>
+                </div>
+            </div>
+            <p className="text-xs text-gray-500">The student&apos;s sign-in email and password are not changed here.</p>
+            <div className="flex flex-col-reverse gap-3 border-t border-gray-200 pt-4 sm:flex-row sm:justify-end">
+                <button type="button" onClick={onCancel} className="min-h-10 px-6 py-2 border-2 border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors font-medium">Cancel</button>
+                <button type="submit" disabled={saving} className="min-h-10 px-6 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 transition-colors font-medium">{saving ? "Saving..." : "Save details"}</button>
+            </div>
+        </form>
     );
 }
 
-function DetailsTab({ student, updating, onToggle }: { student: StudentDetailResponse; updating: boolean; onToggle: () => void }) {
+// ─── Academic and exam eligibility ──────────────────────────────────────
+
+function AcademicTab({ student, onChanged }: { student: StudentDetailResponse; onChanged: () => void }) {
+    const [updateEligibility, { isLoading: updating }] = useUpdateExamEligibilityMutation();
+    const [confirming, setConfirming] = useState(false);
     const eligible = student.examEligibility;
+    const due = student.kpis?.totalDue ?? null;
+    const earlier = student.kpis?.earlierDueTotal ?? 0;
+
+    const change = async () => {
+        const next = !eligible;
+        try {
+            await updateEligibility({ studentId: student.studentId, examEligibility: next }).unwrap();
+            toast.success(next ? `${student.fullName} is now eligible for exams.` : `${student.fullName} is no longer eligible for exams.`);
+            setConfirming(false);
+            onChanged();
+        } catch (err) {
+            toast.error(apiErrorMessage(err, "Couldn't change exam eligibility. Try again in a moment."));
+        }
+    };
+
     return (
         <div className="space-y-6">
-            <div className="flex items-center justify-between gap-4 rounded-lg border border-gray-200 p-4">
-                <div className="min-w-0">
-                    <p id="exam-eligibility-label" className="text-sm font-medium text-gray-900">
-                        Eligible for exams
-                    </p>
-                    <p className="mt-0.5 flex items-center gap-1.5 text-sm text-gray-500">
-                        {eligible ? <CheckCircle2 size={14} aria-hidden="true" className="text-emerald-600" /> : <CircleDashed size={14} aria-hidden="true" className="text-red-600" />}
-                        {eligible ? "This student is cleared to sit exams." : "This student isn't cleared to sit exams."}
-                    </p>
+            <section className={`rounded-lg border p-4 sm:p-5 ${eligible ? "border-green-200 bg-green-50" : "border-red-200 bg-red-50"}`}>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                        <p className="text-sm font-medium text-gray-600">Exam eligibility</p>
+                        <p className={`mt-1 flex items-center gap-2 text-lg font-bold ${eligible ? "text-green-700" : "text-red-700"}`}>
+                            {eligible ? <CheckCircle size={20} /> : <XCircle size={20} />}
+                            {eligible ? "Eligible" : "Not eligible"}
+                        </p>
+                        <p className="mt-1 text-sm text-gray-600">
+                            {eligible ? "Admit cards can be issued for this student." : "No admit card can be issued until the student is made eligible."}
+                        </p>
+                    </div>
                 </div>
-                <button
-                    type="button"
-                    role="switch"
-                    aria-checked={eligible}
-                    aria-labelledby="exam-eligibility-label"
-                    disabled={updating}
-                    onClick={onToggle}
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full motion-safe:transition-colors disabled:cursor-wait disabled:opacity-60 ${focusRing} focus-visible:ring-offset-2 ${eligible ? "bg-purple-600" : "bg-gray-300"}`}
-                >
-                    <span className={`inline-block h-5 w-5 rounded-full bg-white shadow motion-safe:transition-transform ${eligible ? "translate-x-5" : "translate-x-0.5"}`} />
-                </button>
+
+                <div className="mt-4 border-t border-black/5 pt-4">
+                    <p className="text-sm font-semibold text-gray-700">Fee position</p>
+                    {due == null ? (
+                        <p className="mt-1 text-sm text-gray-600">No fee summary for this student yet.</p>
+                    ) : due > 0 ? (
+                        <p className="mt-1 flex items-start gap-2 text-sm text-amber-800">
+                            <AlertCircle size={16} className="mt-0.5 shrink-0" />
+                            {rupees(due)} is still due this year{earlier > 0 ? ` (plus ${rupees(earlier)} from earlier years)` : ""}. Check it against the school&apos;s fee-eligibility rules before making the student eligible.
+                        </p>
+                    ) : (
+                        <p className="mt-1 flex items-start gap-2 text-sm text-green-800">
+                            <CheckCircle size={16} className="mt-0.5 shrink-0" />
+                            Nothing is due{earlier > 0 ? ` this year, but ${rupees(earlier)} is still owed from earlier years` : ""}.
+                        </p>
+                    )}
+                </div>
+
+                <div className="mt-4">
+                    {!eligible && (
+                        <ol className="mb-3 list-decimal space-y-1 pl-5 text-sm text-gray-700">
+                            <li>Check the fee position above (the Fees tab has the month-by-month record).</li>
+                            <li>If the payment conditions are met, make the student eligible. The Accountant can do this too.</li>
+                        </ol>
+                    )}
+                    {confirming ? (
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                            <p className="text-sm font-medium text-gray-800">{eligible ? `Mark ${student.fullName} as not eligible?` : `Make ${student.fullName} eligible for exams?`}</p>
+                            <div className="flex gap-2">
+                                <button onClick={change} disabled={updating} className={`min-h-10 rounded-lg px-4 text-sm font-semibold text-white disabled:opacity-50 ${eligible ? "bg-red-600 hover:bg-red-700" : "bg-green-600 hover:bg-green-700"}`}>
+                                    {updating ? "Saving..." : "Confirm"}
+                                </button>
+                                <button onClick={() => setConfirming(false)} disabled={updating} className="min-h-10 rounded-lg bg-white px-4 text-sm font-medium text-gray-700 border border-gray-300 hover:bg-gray-50">Cancel</button>
+                            </div>
+                        </div>
+                    ) : (
+                        <button
+                            onClick={() => setConfirming(true)}
+                            className={`min-h-10 rounded-lg px-4 text-sm font-semibold ${eligible ? "border border-red-300 bg-white text-red-700 hover:bg-red-50" : "bg-green-600 text-white hover:bg-green-700"}`}
+                        >
+                            {eligible ? "Mark not eligible" : "Make eligible"}
+                        </button>
+                    )}
+                </div>
+            </section>
+
+            <div className="divide-y divide-gray-100">
+                <Section title="Academic">
+                    <Item label="Admission number" value={student.admissionNumber} />
+                    <Item label="Class" value={student.classroom?.name} />
+                    <Item label="Class roll" value={student.classRoll != null ? String(student.classRoll) : null} />
+                    <Item label="Admission date" value={student.admissionDate ? new Date(student.admissionDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : null} />
+                </Section>
+                <Section title="Fee structure">
+                    <Item label="Tuition fees (monthly)" value={rupees(student.feeStructure?.tuitionFees)} />
+                    <Item label="Annual charges" value={rupees(student.feeStructure?.annualCharges)} />
+                    <Item label="Transport" value={student.transportOpted ? 'Opted' : 'Not opted'} />
+                </Section>
             </div>
-
-            <Section title="Student">
-                <Field label="Class roll" value={student.classRoll != null ? String(student.classRoll) : null} numeric />
-                <Field label="Admission roll" value={student.rollNumber} numeric />
-                <Field label="Admission number" value={student.admissionNumber} numeric />
-                <Field label="Class" value={student.classroom ? `${student.classroom.name}` : null} />
-                <Field label="Date of birth" value={student.dob ? longDate(student.dob) : null} />
-                <Field label="Gender" value={student.gender ? student.gender.charAt(0) + student.gender.slice(1).toLowerCase() : null} />
-                <Field label="Transport" value={student.transportOpted ? "Uses school transport" : "Doesn't use school transport"} />
-            </Section>
-
-            <Section title="Contact">
-                <Field label="Email" value={student.email} />
-                <Field label="Primary contact" value={student.primaryContact} numeric />
-                <Field label="Secondary contact" value={student.secondaryContact} numeric />
-                <Field label="Address" value={student.residentialAddress} wide />
-            </Section>
-
-            <Section title="Parent or guardian">
-                <Field label="Name" value={student.parentName} />
-                <Field label="Contact" value={student.parentContact} numeric />
-            </Section>
         </div>
     );
 }
 
 function FeesTab({ student }: { student: StudentDetailResponse }) {
-    const k = student.kpis;
-    const months = student.monthlyBreakdown ?? [];
-    const year = months[0]?.year;
+    const kpis = student.kpis;
+    const status = !kpis ? 'UNKNOWN' : kpis.totalDue > 0 ? 'PENDING' : 'CLEARED';
+    const statusColor = status === 'CLEARED' ? 'text-green-600 bg-green-50 border-green-200' : status === 'PENDING' ? 'text-yellow-600 bg-yellow-50 border-yellow-200' : 'text-gray-600 bg-gray-50 border-gray-200';
+    // Months before the student joined are never billed, so they aren't listed as unpaid.
+    const months = (student.monthlyBreakdown ?? []).filter((m) => m.billable);
+
     return (
         <div className="space-y-6">
-            {k ? (
-                <dl className="grid gap-3 sm:grid-cols-3">
-                    <Figure label="Paid" value={inr(k.totalPaid)} />
-                    <Figure label="Due" value={inr(k.totalDue)} tone={k.totalDue > 0 ? "text-red-700" : "text-gray-900"} note={k.totalDue > 0 ? "Outstanding" : "Nothing due"} />
-                    <Figure label="Months paid" value={`${k.paidMonths} of ${k.paidMonths + k.unpaidMonths}`} />
-                </dl>
-            ) : (
-                <p className="text-sm text-gray-500">No fee summary for this student yet.</p>
-            )}
+            <div className={`border-2 rounded-lg p-4 sm:p-6 ${statusColor}`}>
+                <div className="flex items-center justify-between">
+                    <div>
+                        <p className="text-sm font-medium opacity-80">Fee Status</p>
+                        <p className="text-2xl sm:text-3xl font-bold mt-1">{status}</p>
+                    </div>
+                    {status === 'CLEARED' ? <CheckCircle size={32} /> : status === 'PENDING' ? <AlertCircle size={32} /> : <DollarSign size={32} />}
+                </div>
+            </div>
 
-            {student.feeStructure && (
-                <Section title="Fee structure">
-                    <Field label="Tuition (monthly)" value={inr(student.feeStructure.tuitionFees)} numeric />
-                    <Field label="Annual charges" value={inr(student.feeStructure.annualCharges)} numeric />
-                </Section>
-            )}
+            <dl className="grid grid-cols-3 gap-2 sm:gap-4">
+                <div className="rounded-lg bg-blue-50 p-3 sm:p-4">
+                    <dt className="text-blue-600 font-medium text-xs sm:text-sm">Total Paid</dt>
+                    <dd className="text-blue-900 font-bold text-base sm:text-2xl mt-1">{rupees(kpis?.totalPaid ?? 0)}</dd>
+                </div>
+                <div className="rounded-lg bg-red-50 p-3 sm:p-4">
+                    <dt className="text-red-600 font-medium text-xs sm:text-sm">Total Due</dt>
+                    <dd className="text-red-900 font-bold text-base sm:text-2xl mt-1">{rupees(kpis?.totalDue ?? 0)}</dd>
+                </div>
+                <div className="rounded-lg bg-green-50 p-3 sm:p-4">
+                    <dt className="text-green-600 font-medium text-xs sm:text-sm">Paid Months</dt>
+                    <dd className="text-green-900 font-bold text-base sm:text-2xl mt-1">{kpis ? `${kpis.paidMonths} of ${kpis.paidMonths + kpis.unpaidMonths}` : 0}</dd>
+                </div>
+            </dl>
 
-            <section>
-                <h3 className="text-sm font-semibold text-gray-900">Monthly fees{year ? ` for ${year}` : ""}</h3>
-                {months.length === 0 ? (
-                    <p className="mt-2 text-sm text-gray-500">No monthly fee records yet.</p>
-                ) : (
-                    <ul className="mt-2 divide-y divide-gray-100 rounded-lg border border-gray-200">
+            {months.length > 0 && (
+                <div>
+                    <h3 className="mb-2 text-sm font-semibold uppercase tracking-wider text-gray-500">Payment History</h3>
+                    <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200">
                         {months.map((m) => (
                             <li key={`${m.year}-${m.month}`} className="flex items-center justify-between gap-3 px-4 py-3">
                                 <div className="min-w-0">
-                                    <p className="text-sm font-medium text-gray-900">
-                                        {MONTHS[m.month - 1]} {m.year !== year ? m.year : ""}
-                                    </p>
-                                    <p className="text-sm tabular-nums text-gray-500">
-                                        {inr(m.totalAmount)}
-                                        {m.isPaid && m.paymentMode ? `, paid by ${m.paymentMode.toLowerCase()}` : ""}
+                                    <p className="font-semibold text-gray-900">{MONTHS[m.month - 1]} {m.year}</p>
+                                    <p className="text-sm text-gray-600 mt-0.5">
+                                        {m.isPaid
+                                            ? `${rupees(m.paidAmount)} • ${m.paymentMode ? m.paymentMode.toLowerCase() : 'N/A'}`
+                                            : `${rupees(m.balance ?? m.totalAmount)} due`}
                                     </p>
                                 </div>
-                                {m.isPaid ? (
-                                    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800 ring-1 ring-emerald-100">
-                                        <CheckCircle2 size={12} aria-hidden="true" />
-                                        Paid
-                                    </span>
-                                ) : (
-                                    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-700">
-                                        <CircleDashed size={12} aria-hidden="true" />
-                                        Not paid
-                                    </span>
-                                )}
+                                <span className={`shrink-0 px-3 py-1 rounded-full text-xs font-semibold ${m.isPaid ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
+                                    {m.isPaid ? 'Paid' : 'Unpaid'}
+                                </span>
                             </li>
                         ))}
                     </ul>
-                )}
-            </section>
-        </div>
-    );
-}
-
-function Section({ title, children }: { title: string; children: ReactNode }) {
-    return (
-        <section>
-            <h3 className="text-sm font-semibold text-gray-900">{title}</h3>
-            <dl className="mt-3 grid gap-x-6 gap-y-4 sm:grid-cols-2">{children}</dl>
-        </section>
-    );
-}
-
-function Field({ label, value, numeric, wide }: { label: string; value: string | null | undefined; numeric?: boolean; wide?: boolean }) {
-    return (
-        <div className={`min-w-0 ${wide ? "sm:col-span-2" : ""}`}>
-            <dt className="text-sm text-gray-500">{label}</dt>
-            <dd className={`mt-0.5 break-words text-sm ${value ? "text-gray-900" : "text-gray-400"} ${numeric ? "tabular-nums" : ""}`}>{value || "Not added"}</dd>
-        </div>
-    );
-}
-
-function Figure({ label, value, tone = "text-gray-900", note }: { label: string; value: string; tone?: string; note?: string }) {
-    return (
-        <div className="rounded-lg border border-gray-200 px-4 py-3">
-            <dt className="text-sm text-gray-500">{label}</dt>
-            <dd className={`mt-1 text-xl font-semibold tabular-nums ${tone}`}>{value}</dd>
-            {note && <dd className="text-xs text-gray-500">{note}</dd>}
+                </div>
+            )}
         </div>
     );
 }

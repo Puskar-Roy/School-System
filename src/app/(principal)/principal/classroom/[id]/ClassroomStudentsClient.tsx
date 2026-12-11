@@ -1,39 +1,38 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { motion, useReducedMotion } from "framer-motion";
+import { useState, useMemo } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { ArrowLeft, Users, Plus, BookOpen, User as UserIcon, Filter, X, Search, UserCheck, ListOrdered, AlertCircle, RefreshCw } from "lucide-react";
 import toast from "react-hot-toast";
-import { AlertCircle, ArrowUpRight, CheckCircle2, Eye, EyeOff, ListOrdered, Plus, RefreshCw, UserCheck, Users, XCircle } from "lucide-react";
-import { useGetClassroomQuery, useGetClassroomStudentsQuery, useRollArrangeByNameMutation, type ClassroomStudent } from "@/redux/api/principalApi";
-import { Dialog, DialogHeader } from "@/components/ui/dialog";
-import { heroGradient } from "@/components/principal/brand";
-import {
-    EmptyState,
-    FilterChips,
-    PageHeader,
-    Pager,
-    Panel,
-    SearchBox,
-    Skeleton,
-    errorMessage,
-    focusRing,
-    initials,
-    inputClass,
-    paginate,
-    primaryBtn,
-    secondaryBtn,
-} from "@/components/principal/ui";
+import { useGetClassroomStudentsQuery, useGetClassroomQuery, useRollArrangeByNameMutation, type ClassroomStudent } from "@/redux/api/principalApi";
+import { apiErrorMessage } from "@/lib/apiError";
 import ClassroomAdmissionForm from "./ClassroomAdmissionForm";
-import StudentDetailModal from "./StudentDetailModal";
+import StudentDetailModal, { type StudentTab } from "./StudentDetailModal";
 import PromotionModal from "./PromotionModal";
+import ModalShell from "@/components/principal/ModalShell";
+import { FilterPills, Pager, paginate } from "@/components/principal/helpers";
 
-type Filter = "all" | "eligible" | "not-eligible" | "inactive";
+type FilterState = {
+    search: string;
+    minMarks: string;
+    maxMarks: string;
+    minAttendance: string;
+    maxAttendance: string;
+    feeStatus: 'all' | 'CLEARED' | 'PENDING' | 'OVERDUE';
+    students: 'all' | 'eligible' | 'not-eligible' | 'inactive';
+};
+
 type Sort = "roll" | "name" | "admission";
 
-const FEE_LABEL: Record<NonNullable<ClassroomStudent["feeStatus"]>, { label: string; tone: string; dot: string }> = {
-    CLEARED: { label: "Cleared", tone: "bg-emerald-50 text-emerald-800 ring-emerald-100", dot: "bg-emerald-500" },
-    PENDING: { label: "Pending", tone: "bg-amber-50 text-amber-800 ring-amber-100", dot: "bg-amber-500" },
-    OVERDUE: { label: "Overdue", tone: "bg-red-50 text-red-800 ring-red-100", dot: "bg-red-500" },
+const EMPTY_FILTERS: FilterState = {
+    search: '',
+    minMarks: '',
+    maxMarks: '',
+    minAttendance: '',
+    maxAttendance: '',
+    feeStatus: 'all',
+    students: 'all',
 };
 
 const byRoll = (a: ClassroomStudent, b: ClassroomStudent) => {
@@ -42,519 +41,678 @@ const byRoll = (a: ClassroomStudent, b: ClassroomStudent) => {
     return ra === rb ? a.fullName.localeCompare(b.fullName) : ra - rb;
 };
 
-export default function ClassroomStudentsClient({ classroomId }: { classroomId: string }) {
-    const reduceMotion = useReducedMotion();
-    const { data: classroom, isLoading: loadingClassroom, isError: classroomError, refetch: refetchClassroom } = useGetClassroomQuery(classroomId);
-    const { data: students = [], isLoading, isError, error, refetch } = useGetClassroomStudentsQuery(classroomId);
-    const [rollArrangeByName, { isLoading: isArranging }] = useRollArrangeByNameMutation();
+const filterInput = "w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900";
 
-    const [search, setSearch] = useState("");
-    const [filter, setFilter] = useState<Filter>("all");
+export default function ClassroomStudentsClient({ classroomId }: { classroomId: string }) {
+    const [showAdmissionForm, setShowAdmissionForm] = useState(false);
+    // `?student=<id>&tab=academic` opens a student's record (used by the admit-card page to review eligibility).
+    const searchParams = useSearchParams();
+    const router = useRouter();
+    const [selectedStudentId, setSelectedStudentId] = useState<string | null>(() => searchParams.get("student"));
+    const [studentTab, setStudentTab] = useState<StudentTab>(() => (searchParams.get("tab") === "academic" ? "academic" : "personal"));
+    const openStudent = (id: string) => {
+        setStudentTab("personal");
+        setSelectedStudentId(id);
+    };
+    const closeStudent = () => {
+        setSelectedStudentId(null);
+        if (searchParams.get("student")) router.replace(`/principal/classroom/${classroomId}`, { scroll: false });
+    };
+    const [showFilters, setShowFilters] = useState(false);
+    const [showPromotionModal, setShowPromotionModal] = useState(false);
+    const [showRollArrangeModal, setShowRollArrangeModal] = useState(false);
+    const [filters, setFilters] = useState<FilterState>(EMPTY_FILTERS);
     const [sort, setSort] = useState<Sort>("roll");
     const [page, setPage] = useState(1);
 
-    const [admissionOpen, setAdmissionOpen] = useState(false);
-    const [promotionOpen, setPromotionOpen] = useState(false);
-    const [arrangeOpen, setArrangeOpen] = useState(false);
-    const [detailId, setDetailId] = useState<string | null>(null);
+    const { data: classroom, isError: classroomError, refetch: refetchClassroom } = useGetClassroomQuery(classroomId);
+    const { data: students = [], isLoading, isError: studentsError, error: studentsLoadError, refetch } = useGetClassroomStudentsQuery(classroomId);
+    const [rollArrangeByName, { isLoading: isArranging }] = useRollArrangeByNameMutation();
 
-    const name = classroom?.name ?? "Classroom";
-    const enrolled = isLoading ? classroom?.total ?? 0 : students.length;
+    const totalStudents = students.length;
     const capacity = classroom?.capacity ?? 0;
-    const seatsLeft = Math.max(0, capacity - enrolled);
-    const fill = capacity > 0 ? Math.min(100, (enrolled / capacity) * 100) : 0;
-    const eligibleCount = students.filter((s) => s.examEligibility).length;
+    const capacityPercentage = capacity > 0 ? (totalStudents / capacity) * 100 : 0;
     const inactiveCount = students.filter((s) => !s.isActive).length;
+    const eligibleCount = students.filter((s) => s.examEligibility).length;
 
-    // Only show columns the endpoint actually filled in.
+    // Only offer filters for data the endpoint actually fills in.
     const hasAttendance = students.some((s) => typeof s.attendancePercentage === "number");
     const hasMarks = students.some((s) => typeof s.averageMarks === "number");
     const hasFees = students.some((s) => !!s.feeStatus);
 
-    const rows = useMemo(() => {
-        const q = search.trim().toLowerCase();
-        const list = students.filter((s) => {
-            if (filter === "eligible" && !s.examEligibility) return false;
-            if (filter === "not-eligible" && s.examEligibility) return false;
-            if (filter === "inactive" && s.isActive) return false;
-            if (!q) return true;
-            return [s.fullName, s.admissionNo, s.email, s.rollNumber ?? "", s.classRoll != null ? String(s.classRoll) : ""].some((v) => v?.toLowerCase().includes(q));
+    const getCapacityColor = () => {
+        if (!classroom) return "text-gray-600 bg-gray-50 border-gray-200";
+        if (capacityPercentage >= 95) return "text-red-600 bg-red-50 border-red-200";
+        if (capacityPercentage >= 80) return "text-yellow-600 bg-yellow-50 border-yellow-200";
+        return "text-green-600 bg-green-50 border-green-200";
+    };
+
+    const filteredStudents = useMemo(() => {
+        const list = students.filter(student => {
+            if (filters.search) {
+                const searchLower = filters.search.toLowerCase();
+                const matchesSearch =
+                    student.fullName.toLowerCase().includes(searchLower) ||
+                    student.admissionNo.toLowerCase().includes(searchLower) ||
+                    student.email.toLowerCase().includes(searchLower) ||
+                    (student.rollNumber ?? "").toLowerCase().includes(searchLower) ||
+                    (student.classRoll != null && String(student.classRoll) === searchLower.trim());
+                if (!matchesSearch) return false;
+            }
+
+            // A student with no figure for a measure can't satisfy a filter on that measure.
+            if (filters.minMarks && (student.averageMarks === undefined || student.averageMarks < parseFloat(filters.minMarks))) return false;
+            if (filters.maxMarks && (student.averageMarks === undefined || student.averageMarks > parseFloat(filters.maxMarks))) return false;
+
+            if (filters.minAttendance && (student.attendancePercentage === undefined || student.attendancePercentage < parseFloat(filters.minAttendance))) return false;
+            if (filters.maxAttendance && (student.attendancePercentage === undefined || student.attendancePercentage > parseFloat(filters.maxAttendance))) return false;
+
+            if (filters.feeStatus !== 'all' && student.feeStatus !== filters.feeStatus) return false;
+
+            if (filters.students === 'eligible' && !student.examEligibility) return false;
+            if (filters.students === 'not-eligible' && student.examEligibility) return false;
+            if (filters.students === 'inactive' && student.isActive) return false;
+
+            return true;
         });
         if (sort === "name") return [...list].sort((a, b) => a.fullName.localeCompare(b.fullName));
         if (sort === "admission") return [...list].sort((a, b) => a.admissionNo.localeCompare(b.admissionNo));
         return [...list].sort(byRoll);
-    }, [students, search, filter, sort]);
+    }, [students, filters, sort]);
 
-    const { pageCount, current, pageRows } = paginate(rows, page);
-    const filtersOn = filter !== "all" || search.trim() !== "";
+    const updateFilters = (next: FilterState) => {
+        setFilters(next);
+        setPage(1);
+    };
+
+    const clearFilters = () => {
+        updateFilters(EMPTY_FILTERS);
+    };
+
+    const { pageCount, current, pageRows } = paginate(filteredStudents, page);
+
+    const hasActiveFilters =
+        filters.search ||
+        filters.minMarks ||
+        filters.maxMarks ||
+        filters.minAttendance ||
+        filters.maxAttendance ||
+        filters.feeStatus !== 'all' ||
+        filters.students !== 'all';
+
+    const handleStudentAdded = () => {
+        setShowAdmissionForm(false);
+        refetch();
+    };
+
+    const handleStudentUpdated = () => {
+        refetch();
+    };
+
+    const handleOpenRollArrange = () => {
+        if (students.length === 0) {
+            toast.error("No students in this class to re-number.");
+            return;
+        }
+        setShowRollArrangeModal(true);
+    };
 
     const confirmRollArrange = async () => {
         try {
             const result = await rollArrangeByName({ classroomId }).unwrap();
-            toast.success(`Class rolls arranged by name for ${result.count} students.`);
-            setArrangeOpen(false);
+            toast.success(`Re-numbered ${result.count} students alphabetically by name.`);
+            setShowRollArrangeModal(false);
             setSort("roll");
             refetch();
         } catch (err) {
-            toast.error(errorMessage(err, "Couldn't arrange class rolls. Try again in a moment."));
+            toast.error(apiErrorMessage(err, "Couldn't arrange class rolls. Try again in a moment."));
         }
     };
 
     if (classroomError && !classroom) {
         return (
-            <div className="max-w-7xl space-y-6">
-                <PageHeader title="Classroom" crumb={{ href: "/principal", label: "Classrooms" }} />
-                <section className="rounded-xl border border-gray-200 bg-white">
-                    <EmptyState
-                        icon={<AlertCircle size={40} />}
-                        title="This class couldn't be loaded"
-                        hint="Check your connection and try again. If it keeps happening, go back to Classrooms and open the class again."
-                        action={
-                            <button type="button" onClick={() => { refetchClassroom(); refetch(); }} className={secondaryBtn}>
-                                <RefreshCw size={16} aria-hidden="true" />
-                                Try again
-                            </button>
-                        }
-                    />
-                </section>
+            <div className="space-y-6">
+                <Link href="/principal" className="inline-flex items-center space-x-2 text-slate-500 hover:text-purple-600 transition-colors">
+                    <ArrowLeft size={20} />
+                    <span className="font-medium">Back to Classrooms</span>
+                </Link>
+                <div className="bg-white rounded-xl shadow-sm border p-12 text-center text-gray-500">
+                    <AlertCircle size={48} className="mx-auto mb-3 text-gray-300" />
+                    <p className="font-medium">This class couldn&apos;t be loaded.</p>
+                    <p className="mt-1 text-sm">It might be a temporary problem — try again in a moment.</p>
+                    <button
+                        onClick={() => { refetchClassroom(); refetch(); }}
+                        className="mt-4 inline-flex items-center gap-2 rounded-lg bg-purple-600 px-4 py-2 text-sm font-semibold text-white hover:bg-purple-700 transition-colors"
+                    >
+                        <RefreshCw size={16} />
+                        Try again
+                    </button>
+                </div>
             </div>
         );
     }
 
     return (
-        <div className="max-w-7xl space-y-6">
-            <PageHeader
-                title={name}
-                crumb={{ href: "/principal", label: "Classrooms" }}
-                subtitle={
-                    classroom ? (
-                        <>
-                            Grade {classroom.grade}, section {classroom.section}
-                        </>
-                    ) : (
-                        <Skeleton className="h-4 w-40" />
-                    )
-                }
-                actions={
-                    <>
-                        <button type="button" onClick={() => setPromotionOpen(true)} disabled={!classroom || students.length === 0} className={secondaryBtn}>
-                            <UserCheck size={16} aria-hidden="true" />
-                            Promote students
-                        </button>
-                        <button type="button" onClick={() => setArrangeOpen(true)} disabled={students.length === 0} className={secondaryBtn}>
-                            <ListOrdered size={16} aria-hidden="true" />
-                            Arrange rolls by name
-                        </button>
-                        <button type="button" onClick={() => setAdmissionOpen(true)} disabled={!classroom} className={primaryBtn}>
-                            <Plus size={16} aria-hidden="true" />
-                            Admit student
-                        </button>
-                    </>
-                }
-            />
-
-            {/* Headline summary */}
-            <section aria-label="Class summary" className={`overflow-hidden rounded-xl p-5 sm:p-6 ${heroGradient}`}>
-                <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
-                    <div>
-                        <p className="text-sm text-slate-300">Enrolment</p>
-                        {loadingClassroom || isLoading ? (
-                            <Skeleton onDark className="mt-2 h-9 w-48" />
-                        ) : (
-                            <p className="mt-1 text-3xl font-semibold tabular-nums tracking-tight sm:text-4xl">
-                                {enrolled.toLocaleString("en-IN")}
-                                <span className="text-lg font-normal text-slate-300"> of {capacity.toLocaleString("en-IN")} seats</span>
+        <div className="space-y-6">
+            {/* Header */}
+            <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-3">
+                    <Link href="/principal" className="flex items-center space-x-2 whitespace-nowrap text-slate-500 hover:text-purple-600 transition-colors">
+                        <ArrowLeft size={20} />
+                        <span className="font-medium">Back to Classrooms</span>
+                    </Link>
+                    <div className="hidden sm:block h-6 w-px bg-slate-300"></div>
+                    <div className="min-w-0">
+                        <h1 className="text-3xl font-bold text-gray-800">{classroom?.name ?? "Loading..."}</h1>
+                        {classroom && (
+                            <p className="text-gray-500 mt-1">
+                                Grade {classroom.grade} &bull; Section {classroom.section}
+                                {classroom.classTeacher && ` • Class Teacher: ${classroom.classTeacher.fullName}`}
                             </p>
                         )}
                     </div>
-                    {!(loadingClassroom || isLoading) && <CapacityNote fill={fill} seatsLeft={seatsLeft} />}
                 </div>
-                <div
-                    role="meter"
-                    aria-label="Seats filled"
-                    aria-valuemin={0}
-                    aria-valuemax={capacity || 100}
-                    aria-valuenow={enrolled}
-                    aria-valuetext={`${enrolled} of ${capacity} seats filled`}
-                    className="mt-4 h-2 overflow-hidden rounded-full bg-white/10"
-                >
-                    <motion.span
-                        className={`block h-full rounded-full ${fill >= 95 ? "bg-rose-300" : fill >= 80 ? "bg-amber-300" : "bg-purple-300"}`}
-                        initial={{ width: 0 }}
-                        animate={{ width: `${fill}%` }}
-                        transition={{ duration: reduceMotion ? 0 : 0.7, ease: [0.22, 1, 0.36, 1] }}
-                    />
+                <div className="flex flex-wrap items-center gap-3">
+                    <button
+                        onClick={() => setShowPromotionModal(true)}
+                        disabled={!classroom}
+                        className="flex items-center space-x-2 bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed transition shadow-md hover:shadow-lg"
+                    >
+                        <UserCheck size={20} />
+                        <span>Promote Students</span>
+                    </button>
+                    <button
+                        onClick={handleOpenRollArrange}
+                        disabled={students.length === 0}
+                        className="flex items-center space-x-2 bg-amber-500 text-white px-4 py-2 rounded-lg hover:bg-amber-600 disabled:opacity-50 disabled:cursor-not-allowed transition shadow-md hover:shadow-lg"
+                        title="Re-number every student's ClassRoll (1, 2, 3…) in alphabetical order by full name"
+                    >
+                        <ListOrdered size={20} />
+                        <span>Arrange Roll</span>
+                    </button>
+                    <button
+                        onClick={() => setShowAdmissionForm(true)}
+                        disabled={!classroom}
+                        className="flex items-center space-x-2 bg-purple-600 text-white px-4 py-2 rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition shadow-md hover:shadow-lg"
+                    >
+                        <Plus size={20} />
+                        <span>Admit Student</span>
+                    </button>
                 </div>
+            </div>
 
-                <dl className="mt-6 grid gap-4 border-t border-white/10 pt-5 lg:grid-cols-3 lg:gap-6">
-                    <div className="min-w-0">
-                        <dt className="text-sm text-slate-300">Class teacher</dt>
-                        <dd className="mt-1 truncate text-base font-medium">
-                            {loadingClassroom ? (
-                                <Skeleton onDark className="h-5 w-36" />
-                            ) : classroom?.classTeacher ? (
-                                <>
-                                    {classroom.classTeacher.fullName}
-                                    {classroom.classTeacher.employeeId && <span className="ml-2 text-sm font-normal text-slate-400">{classroom.classTeacher.employeeId}</span>}
-                                </>
-                            ) : (
-                                <span className="text-amber-300">Not assigned</span>
-                            )}
-                        </dd>
-                    </div>
-                    <div>
-                        <dt className="text-sm text-slate-300">Eligible for exams</dt>
-                        <dd className="mt-1 text-base font-medium tabular-nums">
-                            {isLoading ? (
-                                <Skeleton onDark className="h-5 w-24" />
-                            ) : (
-                                <>
-                                    {eligibleCount.toLocaleString("en-IN")}
-                                    <span className="font-normal text-slate-300"> of {students.length.toLocaleString("en-IN")}</span>
-                                    {students.length - eligibleCount > 0 && (
-                                        <span className="ml-2 text-sm font-normal text-rose-300">{students.length - eligibleCount} not eligible</span>
-                                    )}
-                                </>
-                            )}
-                        </dd>
-                    </div>
-                    <div>
-                        <dt className="text-sm text-slate-300">Class type</dt>
-                        <dd className="mt-1 text-base font-medium">
-                            {loadingClassroom ? <Skeleton onDark className="h-5 w-24" /> : classroom?.classType === "PRIMARY" ? "Primary" : classroom?.classType === "SECONDARY" ? "Secondary" : "Not set"}
-                        </dd>
-                    </div>
-                </dl>
-            </section>
-
-            {/* Students */}
-            <Panel
-                title="Students"
-                subtitle={isLoading ? "Loading the class list…" : `${students.length.toLocaleString("en-IN")} in this class, sorted by ${sort === "roll" ? "class roll" : sort === "name" ? "name" : "admission number"}`}
-            >
-                <div className="space-y-3 px-4 pb-4 pt-4 sm:px-6">
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                        <SearchBox
-                            id="classroom-student-search"
-                            label="Search students"
-                            value={search}
-                            onChange={(v) => {
-                                setSearch(v);
-                                setPage(1);
-                            }}
-                            placeholder="Search by name, roll, admission number or email"
-                            className="min-w-0 flex-1"
-                        />
-                        <div className="flex items-center gap-2">
-                            <label htmlFor="classroom-student-sort" className="shrink-0 text-sm text-gray-500">
-                                Sort by
-                            </label>
-                            <select
-                                id="classroom-student-sort"
-                                value={sort}
-                                onChange={(e) => setSort(e.target.value as Sort)}
-                                className={`${inputClass} h-10 w-full py-0 sm:w-44`}
-                            >
-                                <option value="roll">Class roll</option>
-                                <option value="name">Name</option>
-                                <option value="admission">Admission number</option>
-                            </select>
+            {/* Capacity Indicator */}
+            <div className={`p-4 rounded-lg border ${getCapacityColor()}`}>
+                <div className="flex items-center justify-between">
+                    <div className="flex items-center space-x-3">
+                        <Users size={24} />
+                        <div>
+                            <p className="font-semibold">Classroom Capacity</p>
+                            <p className="text-sm opacity-80">
+                                {classroom
+                                    ? `${totalStudents} / ${capacity} students (${capacityPercentage.toFixed(1)}%)${capacityPercentage >= 100 ? " • Class is full" : capacityPercentage >= 80 ? " • Nearly full" : ""}`
+                                    : "Loading..."}
+                            </p>
                         </div>
                     </div>
-                    <FilterChips<Filter>
+                    {classroom && (
+                        <div className="text-right">
+                            <p className="text-2xl font-bold">{Math.max(0, capacity - totalStudents)}</p>
+                            <p className="text-sm opacity-80">seats available</p>
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            {/* Class summary */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="bg-white rounded-xl shadow-sm border p-4 min-w-0">
+                    <p className="text-sm font-medium text-gray-500">Class teacher</p>
+                    <p className="mt-1 font-semibold text-gray-800 truncate">
+                        {!classroom ? "Loading..." : classroom.classTeacher ? classroom.classTeacher.fullName : <span className="text-amber-600">Not assigned</span>}
+                    </p>
+                    {classroom?.classTeacher?.employeeId && <p className="text-xs text-gray-500">{classroom.classTeacher.employeeId}</p>}
+                </div>
+                <div className="bg-white rounded-xl shadow-sm border p-4 min-w-0">
+                    <p className="text-sm font-medium text-gray-500">Eligible for exams</p>
+                    <p className="mt-1 font-semibold text-gray-800">
+                        {isLoading ? "Loading..." : <>{eligibleCount} <span className="font-normal text-gray-500">of {totalStudents}</span></>}
+                    </p>
+                    {!isLoading && totalStudents - eligibleCount > 0 && <p className="text-xs text-red-600">{totalStudents - eligibleCount} not eligible</p>}
+                </div>
+                <div className="bg-white rounded-xl shadow-sm border p-4 min-w-0">
+                    <p className="text-sm font-medium text-gray-500">Class type</p>
+                    <p className="mt-1 font-semibold text-gray-800">
+                        {!classroom ? "Loading..." : classroom.classType === "PRIMARY" ? "Primary" : classroom.classType === "SECONDARY" ? "Secondary" : "Not set"}
+                    </p>
+                </div>
+            </div>
+
+            {/* Filters Section */}
+            <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
+                <div className="p-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex min-w-0 flex-1 items-center space-x-3">
+                        <Search size={20} className="shrink-0 text-gray-400" />
+                        <input
+                            type="text"
+                            aria-label="Search students"
+                            placeholder="Search by name, admission no, or email..."
+                            value={filters.search}
+                            onChange={(e) => updateFilters({ ...filters, search: e.target.value })}
+                            className="border-none outline-none text-gray-700 placeholder-gray-400 w-full min-w-0 sm:max-w-md"
+                        />
+                    </div>
+                    <div className="flex items-center space-x-2">
+                        {hasActiveFilters && (
+                            <button
+                                onClick={clearFilters}
+                                className="text-sm text-gray-600 hover:text-purple-600 font-medium flex items-center space-x-1"
+                            >
+                                <X size={16} />
+                                <span>Clear Filters</span>
+                            </button>
+                        )}
+                        {(hasMarks || hasFees || hasAttendance) && <button
+                            onClick={() => setShowFilters(!showFilters)}
+                            aria-expanded={showFilters}
+                            className={`flex items-center space-x-2 px-3 py-2 rounded-lg font-medium transition ${showFilters ? 'bg-purple-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}
+                        >
+                            <Filter size={18} />
+                            <span>Filters</span>
+                        </button>}
+                    </div>
+                </div>
+
+                <div className="p-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
+                    <FilterPills<FilterState["students"]>
                         label="Filter students"
-                        value={filter}
-                        layoutId="principal-classroom-filter"
-                        onChange={(v) => {
-                            setFilter(v);
-                            setPage(1);
-                        }}
+                        value={filters.students}
+                        onChange={(v) => updateFilters({ ...filters, students: v })}
                         options={[
                             { value: "all", label: "All", count: students.length },
                             { value: "eligible", label: "Eligible for exams", count: eligibleCount },
                             { value: "not-eligible", label: "Not eligible", count: students.length - eligibleCount },
-                            ...(inactiveCount > 0 ? [{ value: "inactive" as const, label: "Inactive", count: inactiveCount }] : []),
+                            ...(inactiveCount > 0 || filters.students === "inactive" ? [{ value: "inactive" as const, label: "Inactive", count: inactiveCount }] : []),
                         ]}
                     />
+                    <div className="flex items-center gap-2">
+                        <label htmlFor="sort-students" className="text-sm text-gray-500">Sort by</label>
+                        <select
+                            id="sort-students"
+                            value={sort}
+                            onChange={(e) => { setSort(e.target.value as Sort); setPage(1); }}
+                            className="border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900"
+                        >
+                            <option value="roll">Class roll</option>
+                            <option value="name">Name</option>
+                            <option value="admission">Admission number</option>
+                        </select>
+                    </div>
                 </div>
 
-                {isLoading ? (
-                    <ul aria-label="Loading students" className="divide-y divide-gray-100 border-t border-gray-200">
-                        {Array.from({ length: 5 }, (_, i) => (
-                            <li key={i} className="flex items-center gap-3 px-4 py-4 sm:px-6">
-                                <Skeleton className="h-9 w-9 rounded-full" />
-                                <span className="flex-1 space-y-2">
-                                    <Skeleton className="block h-4 w-40" />
-                                    <Skeleton className="block h-3 w-28" />
-                                </span>
-                            </li>
-                        ))}
-                    </ul>
-                ) : isError ? (
-                    <div className="border-t border-gray-200">
-                        <EmptyState
-                            icon={<AlertCircle size={36} />}
-                            title="The class list couldn't be loaded"
-                            hint={errorMessage(error, "Check your connection and try again.")}
-                            action={
-                                <button type="button" onClick={() => refetch()} className={secondaryBtn}>
-                                    <RefreshCw size={16} aria-hidden="true" />
-                                    Try again
-                                </button>
-                            }
-                        />
-                    </div>
-                ) : rows.length === 0 ? (
-                    <div className="border-t border-gray-200">
-                        {filtersOn ? (
-                            <EmptyState
-                                icon={<Users size={36} />}
-                                title="No students match"
-                                hint="Try another name or roll number, or clear the filters."
-                                action={
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setSearch("");
-                                            setFilter("all");
-                                            setPage(1);
-                                        }}
-                                        className={secondaryBtn}
+                {showFilters && (hasMarks || hasFees || hasAttendance) && (
+                    <div className="p-4 bg-gray-50 border-b border-gray-100">
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                            {hasMarks && (
+                                <>
+                                    <div>
+                                        <label htmlFor="filter-min-marks" className="text-xs font-semibold text-gray-600 mb-1 block">Min Marks</label>
+                                        <input
+                                            id="filter-min-marks"
+                                            type="number"
+                                            value={filters.minMarks}
+                                            onChange={(e) => updateFilters({ ...filters, minMarks: e.target.value })}
+                                            placeholder="0"
+                                            className={filterInput}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label htmlFor="filter-max-marks" className="text-xs font-semibold text-gray-600 mb-1 block">Max Marks</label>
+                                        <input
+                                            id="filter-max-marks"
+                                            type="number"
+                                            value={filters.maxMarks}
+                                            onChange={(e) => updateFilters({ ...filters, maxMarks: e.target.value })}
+                                            placeholder="100"
+                                            className={filterInput}
+                                        />
+                                    </div>
+                                </>
+                            )}
+                            {hasFees && (
+                                <div>
+                                    <label htmlFor="filter-fee" className="text-xs font-semibold text-gray-600 mb-1 block">Fee Status</label>
+                                    <select
+                                        id="filter-fee"
+                                        value={filters.feeStatus}
+                                        onChange={(e) => updateFilters({ ...filters, feeStatus: e.target.value as FilterState['feeStatus'] })}
+                                        className={filterInput}
                                     >
-                                        Clear filters
-                                    </button>
-                                }
-                            />
+                                        <option value="all">All</option>
+                                        <option value="CLEARED">Cleared</option>
+                                        <option value="PENDING">Pending</option>
+                                        <option value="OVERDUE">Overdue</option>
+                                    </select>
+                                </div>
+                            )}
+                            {hasAttendance && (
+                                <>
+                                    <div>
+                                        <label htmlFor="filter-min-att" className="text-xs font-semibold text-gray-600 mb-1 block">Min Attendance %</label>
+                                        <input
+                                            id="filter-min-att"
+                                            type="number"
+                                            value={filters.minAttendance}
+                                            onChange={(e) => updateFilters({ ...filters, minAttendance: e.target.value })}
+                                            placeholder="0"
+                                            className={filterInput}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label htmlFor="filter-max-att" className="text-xs font-semibold text-gray-600 mb-1 block">Max Attendance %</label>
+                                        <input
+                                            id="filter-max-att"
+                                            type="number"
+                                            value={filters.maxAttendance}
+                                            onChange={(e) => updateFilters({ ...filters, maxAttendance: e.target.value })}
+                                            placeholder="100"
+                                            className={filterInput}
+                                        />
+                                    </div>
+                                </>
+                            )}
+                        </div>
+                    </div>
+                )}
+            </div>
+
+            {/* Students Table */}
+            <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
+                <div className="p-6 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center space-x-3">
+                        <div className="bg-purple-50 p-2 rounded-lg text-purple-600">
+                            <BookOpen size={24} />
+                        </div>
+                        <h2 className="text-xl font-bold text-slate-800">Students List</h2>
+                    </div>
+                    <div className="text-sm text-gray-500">
+                        {isLoading ? (
+                            <span className="italic">Loading...</span>
                         ) : (
-                            <EmptyState
-                                icon={<Users size={36} />}
-                                title="No students in this class yet"
-                                hint="Admit the first student to start the class list."
-                                action={
-                                    <button type="button" onClick={() => setAdmissionOpen(true)} className={primaryBtn}>
-                                        <Plus size={16} aria-hidden="true" />
-                                        Admit student
-                                    </button>
-                                }
-                            />
+                            <><span className="font-semibold text-gray-800">{filteredStudents.length}</span> of <span className="font-semibold text-gray-800">{totalStudents}</span> students, sorted by {sort === "roll" ? "class roll" : sort === "name" ? "name" : "admission number"}</>
                         )}
                     </div>
-                ) : (
-                    <>
-                        {/* Cards below xl */}
-                        <ul className="divide-y divide-gray-100 border-t border-gray-200 xl:hidden">
-                            {pageRows.map((s) => (
-                                <li key={s.id}>
-                                    <button
-                                        type="button"
-                                        onClick={() => setDetailId(s.id)}
-                                        aria-label={`View ${s.fullName}`}
-                                        className={`flex w-full items-start gap-3 px-4 py-4 text-left hover:bg-gray-50 motion-safe:transition-colors sm:px-6 ${focusRing} focus-visible:ring-inset`}
-                                    >
-                                        <StudentAvatar student={s} />
-                                        <span className="min-w-0 flex-1">
-                                            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                                <span className="truncate text-sm font-medium text-gray-900">{s.fullName}</span>
-                                                {!s.isActive && <InactiveBadge />}
-                                            </span>
-                                            <span className="mt-0.5 block text-sm tabular-nums text-gray-500">
-                                                {s.classRoll != null ? `Roll ${s.classRoll}` : "No class roll"}, {s.admissionNo}
-                                            </span>
-                                            <span className="mt-2 flex flex-wrap items-center gap-2">
-                                                <EligibilityBadge eligible={s.examEligibility} />
-                                                {s.feeStatus && <FeeBadge status={s.feeStatus} />}
-                                                {typeof s.attendancePercentage === "number" && (
-                                                    <span className="text-xs tabular-nums text-gray-500">Attendance {s.attendancePercentage.toFixed(0)}%</span>
-                                                )}
-                                            </span>
-                                        </span>
-                                        <ArrowUpRight size={16} aria-hidden="true" className="mt-1 shrink-0 text-gray-400" />
-                                    </button>
-                                    <div className="-mt-2 pb-3 pl-16 pr-4 sm:pl-[4.5rem] sm:pr-6">
-                                        <PasswordReveal student={s} />
+                </div>
+
+                {/* Phones and tablets: one stacked row per student */}
+                <ul className="divide-y divide-gray-100 lg:hidden">
+                    {pageRows.map((student) => (
+                        <li key={student.id} className="px-4 py-4 sm:px-6">
+                            <div className="flex items-start gap-3">
+                                {student.profileImage ? (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img src={student.profileImage} alt="" className="w-10 h-10 shrink-0 rounded-full object-cover" />
+                                ) : (
+                                    <div aria-hidden="true" className="w-10 h-10 shrink-0 rounded-full bg-purple-100 flex items-center justify-center text-purple-600 font-semibold">
+                                        {student.fullName.charAt(0).toUpperCase()}
                                     </div>
-                                </li>
-                            ))}
-                        </ul>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                    <p className="font-semibold text-gray-800 flex flex-wrap items-center gap-x-2">
+                                        <span className="break-words">{student.fullName}</span>
+                                        {!student.isActive && <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">Inactive</span>}
+                                    </p>
+                                    <p className="text-sm text-gray-500">
+                                        {student.classRoll != null ? `Roll ${student.classRoll}` : "No class roll"} · {student.admissionNo}
+                                    </p>
+                                    <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                                        <div className="flex items-center gap-1.5">
+                                            <dt className="text-gray-500">Exams</dt>
+                                            <dd className={`font-semibold ${student.examEligibility ? 'text-green-700' : 'text-red-700'}`}>{student.examEligibility ? 'Eligible' : 'Not eligible'}</dd>
+                                        </div>
+                                        {hasAttendance && student.attendancePercentage !== undefined && (
+                                            <div className="flex items-center gap-1.5">
+                                                <dt className="text-gray-500">Attendance</dt>
+                                                <dd className="font-semibold text-gray-800">{student.attendancePercentage.toFixed(1)}%</dd>
+                                            </div>
+                                        )}
+                                        {hasMarks && student.averageMarks !== undefined && (
+                                            <div className="flex items-center gap-1.5">
+                                                <dt className="text-gray-500">Avg marks</dt>
+                                                <dd className="font-semibold text-gray-800">{student.averageMarks}</dd>
+                                            </div>
+                                        )}
+                                        {hasFees && student.feeStatus && (
+                                            <div className="flex items-center gap-1.5">
+                                                <dt className="text-gray-500">Fees</dt>
+                                                <dd className={`font-semibold ${student.feeStatus === 'CLEARED' ? 'text-green-700' : student.feeStatus === 'PENDING' ? 'text-yellow-700' : 'text-red-700'}`}>{student.feeStatus.charAt(0) + student.feeStatus.slice(1).toLowerCase()}</dd>
+                                            </div>
+                                        )}
+                                    </dl>
+                                </div>
+                            </div>
+                            <button
+                                onClick={() => openStudent(student.id)}
+                                aria-label={`View details of ${student.fullName}`}
+                                className="mt-3 min-h-10 w-full rounded-lg border border-purple-300 text-sm font-semibold text-purple-600 hover:bg-purple-50 transition-colors"
+                            >
+                                View Details
+                            </button>
+                        </li>
+                    ))}
+                </ul>
 
-                        {/* Table from xl up */}
-                        <div className="relative hidden overflow-x-auto border-t border-gray-200 xl:block">
-                            <table className="w-full text-left text-sm">
-                                <thead className="whitespace-nowrap bg-gray-50 text-gray-500">
-                                    <tr>
-                                        <th scope="col" aria-sort={sort === "roll" ? "ascending" : "none"} className="py-3 pl-6 pr-3 font-medium">Roll</th>
-                                        <th scope="col" aria-sort={sort === "name" ? "ascending" : "none"} className="px-4 py-3 font-medium">Student</th>
-                                        <th scope="col" aria-sort={sort === "admission" ? "ascending" : "none"} className="px-4 py-3 font-medium">Admission no.</th>
-                                        <th scope="col" className="hidden px-4 py-3 font-medium 2xl:table-cell">Parent contact</th>
-                                        <th scope="col" className="px-4 py-3 font-medium">Exams</th>
-                                        {hasAttendance && <th scope="col" className="px-4 py-3 text-right font-medium">Attendance</th>}
-                                        {hasMarks && <th scope="col" className="px-4 py-3 text-right font-medium">Avg. marks</th>}
-                                        {hasFees && <th scope="col" className="px-4 py-3 font-medium">Fees</th>}
-                                        <th scope="col" className="py-3 pl-3 pr-6 text-right font-medium">
-                                            <span className="sr-only">Actions</span>
-                                        </th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-gray-100">
-                                    {pageRows.map((s) => (
-                                        <tr key={s.id} className="hover:bg-gray-50/70">
-                                            <td className="py-3 pl-6 pr-3 tabular-nums text-gray-900">{s.classRoll ?? <span className="text-gray-400">None</span>}</td>
-                                            <td className="px-4 py-3">
-                                                <div className="flex items-center gap-3">
-                                                    <StudentAvatar student={s} />
-                                                    <div className="min-w-0 max-w-[12rem] 2xl:max-w-xs">
-                                                        <p className="flex items-center gap-2 font-medium text-gray-900">
-                                                            <span className="truncate">{s.fullName}</span>
-                                                            {!s.isActive && <InactiveBadge />}
-                                                        </p>
-                                                        <p className="truncate text-gray-500">{s.email}</p>
-                                                        <PasswordReveal student={s} />
-                                                    </div>
+                <div className="hidden lg:block overflow-x-auto">
+                    <table className="w-full text-left">
+                        <thead className="bg-gray-50 border-b whitespace-nowrap">
+                            <tr>
+                                <th className="p-4 font-semibold text-gray-600">Name</th>
+                                <th className="p-4 font-semibold text-gray-600">Roll Number</th>
+                                <th className="hidden 2xl:table-cell p-4 font-semibold text-gray-600">Parent Contact</th>
+                                <th className="p-4 font-semibold text-gray-600">Exams</th>
+                                {hasAttendance && <th className="p-4 font-semibold text-gray-600">Attendance</th>}
+                                {hasMarks && <th className="p-4 font-semibold text-gray-600">Avg Marks</th>}
+                                {hasFees && <th className="p-4 font-semibold text-gray-600">Fee Status</th>}
+                                <th className="p-4 font-semibold text-gray-600">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                            {pageRows.map((student) => (
+                                <tr key={student.id} className="hover:bg-gray-50">
+                                    <td className="p-4">
+                                        <div className="flex items-center space-x-3">
+                                            {student.profileImage ? (
+                                                // eslint-disable-next-line @next/next/no-img-element
+                                                <img src={student.profileImage} alt="" className="w-8 h-8 shrink-0 rounded-full object-cover" />
+                                            ) : (
+                                                <div aria-hidden="true" className="w-8 h-8 shrink-0 rounded-full bg-purple-100 flex items-center justify-center text-purple-600 font-semibold text-sm">
+                                                    {student.fullName.charAt(0).toUpperCase()}
                                                 </div>
-                                            </td>
-                                            <td className="px-4 py-3 tabular-nums text-gray-700">{s.admissionNo}</td>
-                                            <td className="hidden px-4 py-3 tabular-nums text-gray-700 2xl:table-cell">{s.parentContact || s.primaryContact || <span className="text-gray-400">Not added</span>}</td>
-                                            <td className="px-4 py-3">
-                                                <EligibilityBadge eligible={s.examEligibility} />
-                                            </td>
-                                            {hasAttendance && (
-                                                <td className="px-4 py-3 text-right tabular-nums text-gray-700">
-                                                    {typeof s.attendancePercentage === "number" ? `${s.attendancePercentage.toFixed(1)}%` : <span className="text-gray-400">None</span>}
-                                                </td>
                                             )}
-                                            {hasMarks && (
-                                                <td className="px-4 py-3 text-right tabular-nums text-gray-700">
-                                                    {typeof s.averageMarks === "number" ? s.averageMarks.toFixed(1) : <span className="text-gray-400">None</span>}
-                                                </td>
+                                            <div className="min-w-0">
+                                                <p className="font-medium text-gray-800 flex items-center gap-2">
+                                                    {student.fullName}
+                                                    {!student.isActive && <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">Inactive</span>}
+                                                </p>
+                                                <p className="text-xs text-gray-500">{student.email}</p>
+                                            </div>
+                                        </div>
+                                    </td>
+                                    <td className="p-4">
+                                        <span className="font-mono text-sm bg-gray-100 px-2 py-1 rounded text-gray-700">
+                                            {student.classRoll ?? student.rollNumber ?? 'N/A'}
+                                        </span>
+                                        <p className="mt-1 text-xs text-gray-500">{student.admissionNo}</p>
+                                    </td>
+                                    <td className="hidden 2xl:table-cell p-4 text-sm text-gray-700">
+                                        {student.parentContact || student.primaryContact || <span className="text-gray-400">N/A</span>}
+                                    </td>
+                                    <td className="p-4">
+                                        <span className={`px-2 py-1 rounded-full text-xs font-semibold whitespace-nowrap ${student.examEligibility ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
+                                            {student.examEligibility ? 'Eligible' : 'Not Eligible'}
+                                        </span>
+                                    </td>
+                                    {hasAttendance && (
+                                        <td className="p-4">
+                                            {student.attendancePercentage !== undefined ? (
+                                                <span className={`px-2 py-1 rounded-full text-xs font-semibold ${student.attendancePercentage >= 75
+                                                    ? 'bg-green-100 text-green-700'
+                                                    : student.attendancePercentage >= 60
+                                                        ? 'bg-yellow-100 text-yellow-700'
+                                                        : 'bg-red-100 text-red-700'
+                                                    }`}>
+                                                    {student.attendancePercentage.toFixed(1)}%
+                                                </span>
+                                            ) : (
+                                                <span className="text-gray-400 text-sm">N/A</span>
                                             )}
-                                            {hasFees && <td className="px-4 py-3">{s.feeStatus ? <FeeBadge status={s.feeStatus} /> : <span className="text-gray-400">None</span>}</td>}
-                                            <td className="py-3 pl-3 pr-6 text-right">
-                                                <button type="button" onClick={() => setDetailId(s.id)} aria-label={`View ${s.fullName}`} className={`${secondaryBtn} h-8`}>
-                                                    View
-                                                </button>
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
+                                        </td>
+                                    )}
+                                    {hasMarks && (
+                                        <td className="p-4">
+                                            {student.averageMarks !== undefined ? (
+                                                <span className="font-semibold text-gray-800">{student.averageMarks}</span>
+                                            ) : (
+                                                <span className="text-gray-400 text-sm">N/A</span>
+                                            )}
+                                        </td>
+                                    )}
+                                    {hasFees && (
+                                        <td className="p-4">
+                                            {student.feeStatus ? (
+                                                <span className={`px-2 py-1 rounded-full text-xs font-semibold ${student.feeStatus === 'CLEARED'
+                                                    ? 'bg-green-100 text-green-700'
+                                                    : student.feeStatus === 'PENDING'
+                                                        ? 'bg-yellow-100 text-yellow-700'
+                                                        : 'bg-red-100 text-red-700'
+                                                    }`}>
+                                                    {student.feeStatus}
+                                                </span>
+                                            ) : (
+                                                <span className="text-gray-400 text-sm">N/A</span>
+                                            )}
+                                        </td>
+                                    )}
+                                    <td className="p-4">
+                                        <button
+                                            onClick={() => openStudent(student.id)}
+                                            aria-label={`View details of ${student.fullName}`}
+                                            className="inline-flex min-h-10 items-center text-purple-600 text-sm hover:underline font-medium whitespace-nowrap"
+                                        >
+                                            View Details
+                                        </button>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+                {filteredStudents.length === 0 && !isLoading && (
+                    <div className="p-8 text-center text-gray-500">
+                        <div className="flex flex-col items-center space-y-3">
+                                            {studentsError ? (
+                                                <>
+                                                    <AlertCircle size={48} className="text-gray-300" />
+                                                    <p className="font-medium">The class list couldn&apos;t be loaded</p>
+                                                    <p className="text-sm">{apiErrorMessage(studentsLoadError, "Check your connection and try again.")}</p>
+                                                    <button onClick={() => refetch()} className="text-purple-600 hover:underline text-sm font-medium">
+                                                        Try again
+                                                    </button>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <UserIcon size={48} className="text-gray-300" />
+                                                    <p className="font-medium">
+                                                        {hasActiveFilters ? 'No students match the filters' : 'No students admitted yet'}
+                                                    </p>
+                                                    {hasActiveFilters ? (
+                                                        <button
+                                                            onClick={clearFilters}
+                                                            className="text-purple-600 hover:underline text-sm font-medium"
+                                                        >
+                                                            Clear filters
+                                                        </button>
+                                                    ) : (
+                                                        <button
+                                                            onClick={() => setShowAdmissionForm(true)}
+                                                            disabled={!classroom}
+                                                            className="text-purple-600 hover:underline text-sm font-medium"
+                                                        >
+                                                            Admit your first student
+                                                        </button>
+                                                    )}
+                                                </>
+                                            )}
                         </div>
-
-                        <Pager total={rows.length} page={current} pageCount={pageCount} onPage={setPage} />
-                    </>
+                    </div>
                 )}
-            </Panel>
+                <Pager total={filteredStudents.length} page={current} pageCount={pageCount} onPage={setPage} noun="students" />
+            </div>
 
-            {classroom && (
-                <>
-                    <ClassroomAdmissionForm open={admissionOpen} classroom={classroom} classroomId={classroomId} onClose={() => setAdmissionOpen(false)} onSuccess={() => { setAdmissionOpen(false); refetch(); }} />
-                    <PromotionModal open={promotionOpen} classroom={classroom} students={students} onClose={() => setPromotionOpen(false)} onSuccess={() => refetch()} />
-                </>
+            {/* Admission Form Modal */}
+            {showAdmissionForm && classroom && (
+                <ClassroomAdmissionForm
+                    classroom={classroom}
+                    classroomId={classroomId}
+                    onClose={() => setShowAdmissionForm(false)}
+                    onSuccess={handleStudentAdded}
+                />
             )}
 
-            <StudentDetailModal studentId={detailId} onClose={() => setDetailId(null)} onStudentUpdate={() => refetch()} />
+            {/* Student Detail Modal */}
+            {selectedStudentId && (
+                <StudentDetailModal
+                    studentId={selectedStudentId}
+                    initialTab={studentTab}
+                    onClose={closeStudent}
+                    onStudentUpdate={handleStudentUpdated}
+                />
+            )}
 
-            <Dialog open={arrangeOpen} onClose={() => !isArranging && setArrangeOpen(false)} labelledBy="arrange-rolls-title" className="sm:max-w-md">
-                <DialogHeader id="arrange-rolls-title" title="Arrange class rolls by name?" subtitle={name} onClose={() => setArrangeOpen(false)} accent="purple" />
-                <div className="space-y-3 px-6 py-5 text-sm text-gray-600">
-                    <p>
-                        Every student in this class gets a new class roll in alphabetical order of full name: 1 for the first name, 2 for the second, and so on. This replaces the current
-                        class rolls for all <span className="font-medium tabular-nums text-gray-900">{students.length}</span> students.
-                    </p>
-                    <p>Admission numbers and admission rolls stay the same.</p>
-                </div>
-                <div className="flex flex-col-reverse gap-2 border-t border-gray-200 px-6 py-4 sm:flex-row sm:justify-end">
-                    <button type="button" onClick={() => setArrangeOpen(false)} disabled={isArranging} className={secondaryBtn}>
-                        Cancel
-                    </button>
-                    <button type="button" onClick={confirmRollArrange} disabled={isArranging} className={primaryBtn}>
-                        <ListOrdered size={16} aria-hidden="true" />
-                        {isArranging ? "Arranging…" : "Arrange rolls"}
-                    </button>
-                </div>
-            </Dialog>
+            {/* Promotion Modal */}
+            {showPromotionModal && classroom && (
+                <PromotionModal
+                    classroom={classroom}
+                    students={students}
+                    onClose={() => setShowPromotionModal(false)}
+                    onSuccess={handleStudentUpdated}
+                />
+            )}
+
+            {/* Roll-Arrange Confirmation Modal */}
+            {showRollArrangeModal && (
+                <ModalShell role="alertdialog" label="Arrange class rolls" onClose={() => { if (!isArranging) setShowRollArrangeModal(false); }}>
+                    <div className="bg-white rounded-xl shadow-2xl max-w-md w-full">
+                        <div className="p-6">
+                            <div className="flex items-center justify-center mb-4">
+                                <div className="p-3 rounded-full bg-amber-100">
+                                    <AlertCircle size={24} className="text-amber-600" />
+                                </div>
+                            </div>
+                            <h3 className="text-xl font-bold text-gray-800 text-center mb-2">Arrange ClassRolls Alphabetically?</h3>
+                            <p className="text-gray-600 text-center mb-6">
+                                This will overwrite the <strong>ClassRoll</strong> for every student in <strong>{classroom?.name ?? "this class"}</strong> — assigning 1 to the first name alphabetically, 2 to the second, and so on, for all <strong>{students.length}</strong> students. Admission numbers, the Admission Roll (EZNK…) and the order of records stay unchanged.
+                            </p>
+                            <div className="flex gap-3">
+                                <button
+                                    onClick={() => setShowRollArrangeModal(false)}
+                                    disabled={isArranging}
+                                    className="flex-1 px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-colors font-medium disabled:opacity-50"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    onClick={confirmRollArrange}
+                                    disabled={isArranging}
+                                    className="flex-1 px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 disabled:opacity-50 transition-colors font-medium"
+                                >
+                                    {isArranging ? "Re-numbering..." : "Yes, Re-number"}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </ModalShell>
+            )}
         </div>
-    );
-}
-
-function CapacityNote({ fill, seatsLeft }: { fill: number; seatsLeft: number }) {
-    if (fill >= 100)
-        return (
-            <p className="flex items-center gap-1.5 text-sm font-medium text-rose-300">
-                <XCircle size={16} aria-hidden="true" />
-                Class is full
-            </p>
-        );
-    if (fill >= 80)
-        return (
-            <p className="flex items-center gap-1.5 text-sm font-medium text-amber-300">
-                <AlertCircle size={16} aria-hidden="true" />
-                Nearly full, <span className="tabular-nums">{seatsLeft}</span> {seatsLeft === 1 ? "seat" : "seats"} left
-            </p>
-        );
-    return (
-        <p className="flex items-center gap-1.5 text-sm font-medium text-emerald-300">
-            <CheckCircle2 size={16} aria-hidden="true" />
-            <span className="tabular-nums">{seatsLeft}</span> {seatsLeft === 1 ? "seat" : "seats"} left
-        </p>
-    );
-}
-
-function StudentAvatar({ student }: { student: ClassroomStudent }) {
-    return student.profileImage ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={student.profileImage} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-gray-200" />
-    ) : (
-        <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-purple-50 text-xs font-semibold text-purple-700 ring-1 ring-purple-100">
-            {initials(student.fullName) || "?"}
-        </span>
-    );
-}
-
-function EligibilityBadge({ eligible }: { eligible: boolean }) {
-    return eligible ? (
-        <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800 ring-1 ring-emerald-100">
-            <CheckCircle2 size={12} aria-hidden="true" />
-            Eligible
-        </span>
-    ) : (
-        <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-800 ring-1 ring-red-100">
-            <XCircle size={12} aria-hidden="true" />
-            Not eligible
-        </span>
-    );
-}
-
-function FeeBadge({ status }: { status: NonNullable<ClassroomStudent["feeStatus"]> }) {
-    const f = FEE_LABEL[status];
-    return (
-        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ${f.tone}`}>
-            <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${f.dot}`} />
-            Fees {f.label.toLowerCase()}
-        </span>
-    );
-}
-
-function InactiveBadge() {
-    return <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">Inactive</span>;
-}
-
-/** The student's login password, hidden until the principal chooses to show it. */
-function PasswordReveal({ student }: { student: ClassroomStudent }) {
-    const [shown, setShown] = useState(false);
-    if (!student.password) return null;
-    return (
-        <span className="mt-0.5 flex items-center gap-1 text-sm text-gray-500">
-            <span className="shrink-0">Password</span>
-            <span className={`min-w-0 truncate tabular-nums ${shown ? "text-gray-900" : "tracking-widest"}`}>{shown ? student.password : "••••••••"}</span>
-            <button
-                type="button"
-                onClick={() => setShown((v) => !v)}
-                aria-label={`${shown ? "Hide" : "Show"} password for ${student.fullName}`}
-                aria-pressed={shown}
-                className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 motion-safe:transition-colors ${focusRing}`}
-            >
-                {shown ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
-            </button>
-        </span>
     );
 }
