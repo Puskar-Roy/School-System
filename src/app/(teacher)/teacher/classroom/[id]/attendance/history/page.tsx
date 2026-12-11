@@ -1,296 +1,474 @@
 "use client";
 
-import { use, useId, useState } from "react";
-import { CalendarDays, ChevronLeft, ChevronRight, Download } from "lucide-react";
-import toast from "react-hot-toast";
-import * as XLSX from "xlsx";
-import { Dialog, DialogHeader } from "@/components/ui/dialog";
-import { useGetAttendanceByDateQuery, useGetAttendanceHistoryQuery, useGetClassDetailsQuery, useGetTeacherClassesQuery, type AttendanceDay } from "@/redux/api/teacherApi";
-import { heroGradient } from "@/components/teacher/brand";
-import { AttendanceBadge, EmptyState, FilterChips, PageHeader, Pager, Skeleton, focusRing, paginate, secondaryBtn } from "@/components/teacher/ui";
+import { use, useMemo, useState } from "react";
+import { Calendar, Users, CheckCircle, X, Loader2, Download, ChevronLeft, ChevronRight } from "lucide-react";
+import * as XLSX from 'xlsx';
+import toast from 'react-hot-toast';
+import { useGetAttendanceHistoryQuery, useGetAttendanceByDateQuery, useGetClassDetailsQuery, useGetTeacherClassesQuery } from "@/redux/api/teacherApi";
 import { todayLocal } from "@/lib/dates";
+import { byRoll, rollOf } from "@/lib/roll";
+import { isSunday, paginate, parseDay } from "@/components/teacher/helpers";
+import { OldPager, OldPills } from "@/components/teacher/OldControls";
 
-type Filter = "ALL" | "MARKED" | "UNMARKED";
+type DayFilter = "ALL" | "MARKED" | "UNMARKED";
+type RegisterFilter = "ALL" | "PRESENT" | "ABSENT";
 
-// Day keys are "YYYY-MM-DD"; noon keeps them on the same calendar day in any time zone.
-const asDate = (key: string) => new Date(`${key}T12:00:00`);
-const longDay = (key: string) => asDate(key).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" });
-const monthName = (year: number, month: number) => new Date(year, month - 1, 1).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
-// Local date, not UTC: before 5:30 am in India the UTC date is still yesterday.
-const todayKey = () => todayLocal();
-// Noon avoids the UTC-midnight date shift for IST.
-const isSunday = (key: string) => new Date(`${key}T12:00:00`).getDay() === 0;
+const MONTHS = [
+    { value: 1, label: "January" },
+    { value: 2, label: "February" },
+    { value: 3, label: "March" },
+    { value: 4, label: "April" },
+    { value: 5, label: "May" },
+    { value: 6, label: "June" },
+    { value: 7, label: "July" },
+    { value: 8, label: "August" },
+    { value: 9, label: "September" },
+    { value: 10, label: "October" },
+    { value: 11, label: "November" },
+    { value: 12, label: "December" },
+];
 
-const stepBtn = `inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-700 hover:border-gray-400 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 motion-safe:transition ${focusRing}`;
+function formatDate(dateStr: string) {
+    try {
+        return parseDay(dateStr).toLocaleDateString('en-US', {
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+        });
+    } catch {
+        return dateStr;
+    }
+}
 
 export default function AttendanceHistoryPage({ params }: { params: Promise<{ id: string }> }) {
     const { id: classroomId } = use(params);
-    const dialogTitle = useId();
+
     const now = new Date();
-    const [ym, setYm] = useState({ year: now.getFullYear(), month: now.getMonth() + 1 });
-    const [filter, setFilter] = useState<Filter>("ALL");
-    const [page, setPage] = useState(1);
+    const [selectedMonth, setSelectedMonth] = useState(now.getMonth() + 1);
+    const [selectedYear, setSelectedYear] = useState(now.getFullYear());
     const [viewDate, setViewDate] = useState<string | null>(null);
-    const [dayFilter, setDayFilter] = useState<"ALL" | "PRESENT" | "ABSENT">("ALL");
+    const [filter, setFilter] = useState<DayFilter>("ALL");
+    const [page, setPage] = useState(1);
+    const [dayFilter, setDayFilter] = useState<RegisterFilter>("ALL");
+    // The last three years, ending with this one.
+    const years = [now.getFullYear() - 2, now.getFullYear() - 1, now.getFullYear()];
 
     const { data: myClasses = [] } = useGetTeacherClassesQuery();
     const { data: details } = useGetClassDetailsQuery(classroomId);
     const className = myClasses.find((c) => c.id === classroomId)?.name ?? details?.className ?? "Classroom";
 
-    const { data: history, isLoading, isFetching, isError, refetch } = useGetAttendanceHistoryQuery({ classroomId, month: ym.month, year: ym.year });
-    const dayQ = useGetAttendanceByDateQuery({ classroomId, date: viewDate ?? "" }, { skip: !viewDate });
+    const { data: history, isLoading, isError, refetch } = useGetAttendanceHistoryQuery(
+        { classroomId, month: selectedMonth, year: selectedYear },
+    );
 
-    const isThisMonth = ym.year === now.getFullYear() && ym.month === now.getMonth() + 1;
-    const shift = (delta: number) => {
-        setYm(({ year, month }) => {
-            const d = new Date(year, month - 1 + delta, 1);
-            return { year: d.getFullYear(), month: d.getMonth() + 1 };
-        });
+    const dayQ = useGetAttendanceByDateQuery(
+        { classroomId, date: viewDate ?? '' },
+        { skip: !viewDate },
+    );
+    // currentData, not data: opening another day must not show the previous day's register while it loads.
+    const dateDetails = dayQ.currentData;
+    const dayRecords = useMemo(
+        () => [...(dateDetails?.records ?? [])].map((r) => ({ ...r, rollNumber: r.rollNumber === "—" ? null : r.rollNumber })).sort(byRoll),
+        [dateDetails]
+    );
+
+    const monthLabel = MONTHS.find(m => m.value === selectedMonth)?.label ?? '';
+    // Compare day keys as text so the time zone can't move a day.
+    const today = todayLocal();
+    // Days up to today, newest first. Future days are left out. Sundays are listed but never counted
+    // as school days still waiting for a register.
+    const days = (history?.days ?? []).filter((d) => d.date <= today).reverse();
+    const schoolDays = days.filter((d) => !isSunday(d.date));
+    const markedDays = days.filter((d) => d.isMarked);
+    const visibleDays = days.filter((d) => filter === "ALL" || (filter === "MARKED" ? d.isMarked : !d.isMarked && !isSunday(d.date)));
+    const { pageCount, current, pageRows } = paginate(visibleDays, page);
+    const records = dayRecords.filter((r) => dayFilter === "ALL" || r.status === dayFilter);
+
+    // Month stepper: one month back or forward, never past this month.
+    const minYear = years[0];
+    const isThisMonth = selectedYear === now.getFullYear() && selectedMonth === now.getMonth() + 1;
+    const atStart = selectedYear === minYear && selectedMonth === 1;
+    const shiftMonth = (delta: number) => {
+        const d = new Date(selectedYear, selectedMonth - 1 + delta, 1);
+        setSelectedMonth(d.getMonth() + 1);
+        setSelectedYear(d.getFullYear());
+        setPage(1);
+    };
+    const goThisMonth = () => {
+        setSelectedMonth(now.getMonth() + 1);
+        setSelectedYear(now.getFullYear());
         setPage(1);
     };
 
-    // Days up to today, newest first. Future days are left out. Sundays are
-    // shown in "All days" but never counted as school days awaiting a register.
-    const today = todayKey();
-    const days = (history?.days ?? []).filter((d) => d.date <= today).reverse();
-    const schoolDays = days.filter((d) => !isSunday(d.date));
-    const marked = days.filter((d) => d.isMarked);
-    const visible = days.filter((d) => filter === "ALL" || (filter === "MARKED" ? d.isMarked : !d.isMarked && !isSunday(d.date)));
-    const { pageCount, current, pageRows } = paginate(visible, page);
-    const loading = isLoading || isFetching;
-    const label = monthName(ym.year, ym.month);
-
-    const download = () => {
+    const handleDownloadAttendance = () => {
         if (!history) return;
-        const rows: (string | number)[][] = [["Date", "Day", "Students", "Present", "Absent", "Status"]];
-        days.slice().reverse().forEach((d) => rows.push([d.date, d.dayName, d.totalStudents, d.present, d.absent, d.isMarked ? "Marked" : "Not marked"]));
-        rows.push([], ["Average attendance", `${history.avgAttendance}%`], ["Days marked", history.totalWorkingDays], ["Students", history.totalStudents]);
-        const sheet = XLSX.utils.aoa_to_sheet(rows);
-        const book = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(book, sheet, "Attendance");
-        XLSX.writeFile(book, `Attendance_${className.replace(/[^\w]+/g, "_")}_${label.replace(" ", "_")}.xlsx`);
-        toast.success(`${label} downloaded.`);
-    };
+        const worksheetData: (string | number)[][] = [
+            ['Date', 'Day', 'Total Students', 'Present', 'Absent', 'Status']
+        ];
 
-    const openDay = (d: AttendanceDay) => {
-        setDayFilter("ALL");
-        setViewDate(d.date);
+        days.slice().reverse().forEach((day) => {
+            worksheetData.push([
+                formatDate(day.date),
+                day.dayName,
+                day.totalStudents,
+                day.present,
+                day.absent,
+                day.isMarked ? 'Marked' : isSunday(day.date) ? 'Sunday' : 'Not Marked'
+            ]);
+        });
+
+        // Add summary row
+        worksheetData.push([]);
+        worksheetData.push(['Summary']);
+        worksheetData.push(['Average Attendance', `${history.avgAttendance}%`]);
+        worksheetData.push(['Days Marked', history.totalWorkingDays]);
+        worksheetData.push(['Total Students', history.totalStudents]);
+        worksheetData.push(['Month', `${monthLabel} ${selectedYear}`]);
+
+        const worksheet = XLSX.utils.aoa_to_sheet(worksheetData);
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(workbook, worksheet, 'Attendance');
+        XLSX.writeFile(workbook, `Attendance_${className.replace(/[^\w]+/g, '_')}_${monthLabel}_${selectedYear}.xlsx`);
+        toast.success('Attendance history downloaded!');
     };
-    const records = (dayQ.data?.records ?? []).filter((r) => dayFilter === "ALL" || r.status === dayFilter);
 
     return (
-        <div className="max-w-7xl space-y-6">
-            <PageHeader
-                title="Attendance history"
-                crumb={{ href: `/teacher/classroom/${classroomId}/attendance`, label: "Attendance" }}
-                subtitle={`${className}. Pick a month, then open a day to see who was absent.`}
-                actions={
-                    <button type="button" onClick={download} disabled={!history || loading} className={`${secondaryBtn} h-10`}>
-                        <Download size={16} aria-hidden="true" />
-                        Download {label}
+        <div className="space-y-6">
+            {/* Header */}
+            <div className="flex items-center justify-between flex-wrap gap-4">
+                <h1 className="text-3xl font-bold text-gray-800">Attendance History</h1>
+                {history && (
+                    <button
+                        onClick={handleDownloadAttendance}
+                        className="px-4 py-2 rounded-lg font-semibold shadow-md transition-all flex items-center space-x-2 bg-emerald-600 text-white shadow-emerald-200 hover:bg-emerald-700"
+                    >
+                        <Download size={18} />
+                        <span>Download Excel</span>
                     </button>
-                }
-            />
+                )}
+            </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => shift(-1)} aria-label="Previous month" className={stepBtn}>
-                    <ChevronLeft size={18} aria-hidden="true" />
+            {/* Month Selector */}
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3 bg-white rounded-xl shadow-sm p-4 border border-gray-100">
+                <Calendar size={20} className="hidden sm:block text-gray-500" />
+                <button
+                    onClick={() => shiftMonth(-1)}
+                    disabled={atStart}
+                    aria-label="Previous month"
+                    className="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                    <ChevronLeft size={18} />
                 </button>
-                <p aria-live="polite" className="min-w-36 text-center text-base font-semibold tabular-nums text-gray-900">{label}</p>
-                <button type="button" onClick={() => shift(1)} disabled={isThisMonth} aria-label="Next month" className={stepBtn}>
-                    <ChevronRight size={18} aria-hidden="true" />
+                <select
+                    value={selectedMonth}
+                    onChange={(e) => { setSelectedMonth(Number(e.target.value)); setPage(1); }}
+                    aria-label="Month"
+                    className="h-10 bg-gray-50 border border-gray-200 text-gray-700 text-sm rounded-lg px-3 focus:ring-emerald-500 focus:border-emerald-500"
+                >
+                    {MONTHS.map(m => (
+                        <option key={m.value} value={m.value}>{m.label}</option>
+                    ))}
+                </select>
+                <select
+                    value={selectedYear}
+                    onChange={(e) => { setSelectedYear(Number(e.target.value)); setPage(1); }}
+                    aria-label="Year"
+                    className="h-10 bg-gray-50 border border-gray-200 text-gray-700 text-sm rounded-lg px-3 focus:ring-emerald-500 focus:border-emerald-500"
+                >
+                    {years.map(y => (
+                        <option key={y} value={y}>{y}</option>
+                    ))}
+                </select>
+                <button
+                    onClick={() => shiftMonth(1)}
+                    disabled={isThisMonth}
+                    aria-label="Next month"
+                    className="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                    <ChevronRight size={18} />
                 </button>
                 {!isThisMonth && (
-                    <button type="button" onClick={() => { setYm({ year: now.getFullYear(), month: now.getMonth() + 1 }); setPage(1); }} className={`${secondaryBtn} ml-1`}>
+                    <button onClick={goThisMonth} className="h-10 px-3 text-sm font-medium rounded-lg border border-gray-200 text-emerald-700 hover:bg-emerald-50 transition-colors">
                         This month
                     </button>
                 )}
             </div>
 
-            <section aria-labelledby="month-summary" className={`overflow-hidden rounded-xl shadow-sm ${heroGradient}`}>
-                <h2 id="month-summary" className="px-4 pt-5 text-base font-semibold sm:px-6">{label}</h2>
-                <dl className="grid grid-cols-1 gap-6 px-4 pb-6 pt-4 sm:px-6 lg:grid-cols-3">
-                    <div>
-                        <dt className="text-sm text-slate-300">Average attendance</dt>
-                        <dd className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">
-                            {loading ? <Skeleton onDark className="h-7 w-14 align-middle" /> : marked.length ? `${history?.avgAttendance ?? 0}%` : <span className="text-slate-400">—</span>}
-                        </dd>
-                        {!loading && history && marked.length > 0 && (
-                            <div aria-hidden="true" className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/10">
-                                <span className="block h-full rounded-full bg-emerald-400" style={{ width: `${Math.min(100, history.avgAttendance)}%` }} />
-                            </div>
-                        )}
-                    </div>
-                    <div>
-                        <dt className="text-sm text-slate-300">Days marked</dt>
-                        <dd className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">
-                            {loading ? <Skeleton onDark className="h-7 w-10 align-middle" /> : history?.totalWorkingDays ?? 0}
-                            {!loading && schoolDays.length > 0 && <span className="ml-2 text-sm font-normal text-slate-400">of {schoolDays.length} school days so far</span>}
-                        </dd>
-                    </div>
-                    <div>
-                        <dt className="text-sm text-slate-300">Students</dt>
-                        <dd className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">
-                            {loading ? <Skeleton onDark className="h-7 w-10 align-middle" /> : history?.totalStudents ?? "—"}
-                        </dd>
-                    </div>
-                </dl>
-            </section>
-
-            <section aria-label="Days" className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-                <div className="border-b border-gray-200 px-4 py-3 sm:px-6">
-                    <FilterChips
-                        label="Show days"
-                        layoutId="teacher-history-filter"
-                        value={filter}
-                        onChange={(v) => { setFilter(v); setPage(1); }}
-                        options={[
-                            { value: "ALL", label: "All days", count: days.length },
-                            { value: "MARKED", label: "Marked", count: marked.length },
-                            { value: "UNMARKED", label: "Not marked", count: Math.max(0, schoolDays.length - marked.length) },
-                        ]}
-                    />
+            {isLoading ? (
+                <div className="flex justify-center py-20">
+                    <Loader2 className="w-10 h-10 animate-spin text-emerald-500" />
                 </div>
-
-                {loading ? (
-                    <div aria-hidden="true" className="space-y-3 px-4 py-5 sm:px-6">
-                        {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="block h-11 w-full" />)}
+            ) : isError ? (
+                <div className="text-center py-20 text-gray-500">
+                    <Calendar size={48} className="mx-auto mb-3 text-gray-300" />
+                    <p className="font-medium">{monthLabel} {selectedYear} couldn&apos;t be loaded.</p>
+                    <p className="text-sm mt-1">It might be a temporary problem — try again in a moment.</p>
+                    <button onClick={() => refetch()} className="mt-4 px-4 py-2 rounded-lg border border-gray-300 text-sm font-medium text-gray-700 hover:bg-white transition-colors">
+                        Try again
+                    </button>
+                </div>
+            ) : history ? (
+                <>
+                    {/* KPI Cards */}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 flex items-center justify-between">
+                            <div>
+                                <p className="text-sm text-gray-500 font-medium">Average Attendance</p>
+                                <p className="text-3xl font-bold text-emerald-600 mt-1">{history.totalWorkingDays > 0 ? `${history.avgAttendance}%` : '—'}</p>
+                            </div>
+                            <div className="p-3 bg-emerald-50 text-emerald-600 rounded-lg">
+                                <CheckCircle size={28} />
+                            </div>
+                        </div>
+                        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 flex items-center justify-between">
+                            <div>
+                                <p className="text-sm text-gray-500 font-medium">Total Working Days</p>
+                                <p className="text-3xl font-bold text-gray-800 mt-1">{history.totalWorkingDays}</p>
+                                {schoolDays.length > 0 && (
+                                    <p className="text-xs text-gray-500 mt-1">days marked, of {schoolDays.length} school days so far</p>
+                                )}
+                            </div>
+                            <div className="p-3 bg-purple-50 text-purple-600 rounded-lg">
+                                <Calendar size={28} />
+                            </div>
+                        </div>
+                        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 flex items-center justify-between">
+                            <div>
+                                <p className="text-sm text-gray-500 font-medium">Total Students</p>
+                                <p className="text-3xl font-bold text-gray-800 mt-1">{history.totalStudents}</p>
+                            </div>
+                            <div className="p-3 bg-blue-50 text-blue-600 rounded-lg">
+                                <Users size={28} />
+                            </div>
+                        </div>
                     </div>
-                ) : isError ? (
-                    <EmptyState title={`${label} couldn't be loaded.`} hint="It might be a temporary problem — try again in a moment." action={<button type="button" onClick={() => refetch()} className={secondaryBtn}>Try again</button>} />
-                ) : visible.length === 0 ? (
-                    <EmptyState
-                        icon={<CalendarDays size={28} />}
-                        title={days.length === 0 ? `${label} hasn't started yet.` : filter === "MARKED" ? `No register was marked in ${label}.` : "Every day so far has been marked."}
-                        action={filter !== "ALL" ? <button type="button" onClick={() => setFilter("ALL")} className={secondaryBtn}>Show all days</button> : undefined}
-                    />
-                ) : (
-                    <>
-                        <ul className="divide-y divide-gray-100 xl:hidden">
-                            {pageRows.map((d) => (
-                                <li key={d.date}>
-                                    <DayCard day={d} onOpen={() => openDay(d)} />
+
+                    {/* Attendance Log Table */}
+                    <div className="bg-white rounded-xl shadow-md overflow-hidden border border-gray-100">
+                        <div className="p-5 border-b border-gray-100 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                            <h2 className="text-lg font-bold text-gray-800">
+                                Monthly Attendance Log — {monthLabel} {selectedYear}
+                            </h2>
+                            <OldPills<DayFilter>
+                                label="Show days"
+                                value={filter}
+                                onChange={(v) => { setFilter(v); setPage(1); }}
+                                options={[
+                                    { value: "ALL", label: "All days", count: days.length },
+                                    { value: "MARKED", label: "Marked", count: markedDays.length },
+                                    { value: "UNMARKED", label: "Not marked", count: Math.max(0, schoolDays.length - markedDays.length) },
+                                ]}
+                            />
+                        </div>
+
+                        {/* Phones: one row per day */}
+                        <ul className="divide-y divide-gray-100 md:hidden">
+                            {visibleDays.length === 0 && (
+                                <li className="px-4 py-10 text-center text-gray-500">
+                                    <Calendar size={36} className="mx-auto mb-2 text-gray-300" />
+                                    <p className="font-medium">
+                                        {days.length === 0 ? `${monthLabel} ${selectedYear} hasn't started yet.` : filter === "MARKED" ? `No register was marked in ${monthLabel}.` : "Every school day so far has been marked."}
+                                    </p>
+                                </li>
+                            )}
+                            {pageRows.map((day) => (
+                                <li key={day.date} className="flex items-center gap-3 px-4 py-3">
+                                    <div className="min-w-0 flex-1">
+                                        <p className="text-sm font-semibold text-gray-800">{formatDate(day.date)} <span className="font-normal text-gray-500">· {day.dayName}</span></p>
+                                        {day.isMarked ? (
+                                            <p className="mt-1 text-sm text-gray-600">
+                                                <span className="font-semibold text-green-700">{day.present} present</span>
+                                                {" · "}
+                                                <span className={day.absent ? "font-semibold text-red-700" : ""}>{day.absent} absent</span>
+                                                <span className="text-gray-500"> of {day.totalStudents}</span>
+                                            </p>
+                                        ) : (
+                                            <p className="mt-1 text-sm text-gray-500">{isSunday(day.date) ? 'Sunday' : 'Not Marked'}</p>
+                                        )}
+                                    </div>
+                                    {day.isMarked && (
+                                        <button
+                                            onClick={() => { setDayFilter("ALL"); setViewDate(day.date); }}
+                                            className="min-h-10 shrink-0 rounded-lg border border-emerald-200 px-4 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 transition-colors"
+                                        >
+                                            View<span className="sr-only"> register for {formatDate(day.date)}</span>
+                                        </button>
+                                    )}
                                 </li>
                             ))}
                         </ul>
-                        <table className="hidden w-full text-left text-sm xl:table">
-                            <thead className="border-b border-gray-200 bg-gray-50 text-gray-600">
-                                <tr>
-                                    <th scope="col" className="px-6 py-3 font-medium">Date</th>
-                                    <th scope="col" className="px-6 py-3 text-right font-medium">Present</th>
-                                    <th scope="col" className="px-6 py-3 text-right font-medium">Absent</th>
-                                    <th scope="col" className="w-64 px-6 py-3 font-medium">Attendance</th>
-                                    <th scope="col" className="px-6 py-3"><span className="sr-only">Actions</span></th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-gray-100">
-                                {pageRows.map((d) => {
-                                    const pct = d.isMarked ? Math.round((d.present / Math.max(1, d.present + d.absent)) * 100) : null;
-                                    return (
-                                        <tr key={d.date} className="hover:bg-gray-50">
-                                            <td className="px-6 py-3 font-medium text-gray-900">{longDay(d.date)}</td>
-                                            <td className="px-6 py-3 text-right tabular-nums text-gray-700">{d.isMarked ? d.present : "—"}</td>
-                                            <td className={`px-6 py-3 text-right tabular-nums ${d.absent ? "font-medium text-red-700" : "text-gray-700"}`}>{d.isMarked ? d.absent : "—"}</td>
-                                            <td className="px-6 py-3">{pct === null ? <span className="text-gray-400">{isSunday(d.date) ? "Sunday" : "Not marked"}</span> : <Meter pct={pct} />}</td>
-                                            <td className="px-6 py-3 text-right">
-                                                {d.isMarked && (
-                                                    <button type="button" onClick={() => openDay(d)} className={`rounded-lg px-2.5 py-1.5 font-medium text-emerald-700 hover:bg-emerald-50 motion-safe:transition-colors ${focusRing}`}>
-                                                        View register<span className="sr-only"> for {longDay(d.date)}</span>
-                                                    </button>
-                                                )}
+
+                        <div className="relative hidden md:block overflow-x-auto">
+                            <table className="ac-table w-full">
+                                <thead className="bg-gray-50">
+                                    <tr>
+                                        <th className="px-3 min-[1360px]:px-6 py-4 text-left text-xs font-semibold text-gray-500 uppercase">Date</th>
+                                        <th className="px-3 min-[1360px]:px-6 py-4 text-center text-xs font-semibold text-gray-500 uppercase">Day</th>
+                                        <th className="px-3 min-[1360px]:px-6 py-4 text-center text-xs font-semibold text-gray-500 uppercase">Total Students</th>
+                                        <th className="px-3 min-[1360px]:px-6 py-4 text-center text-xs font-semibold text-gray-500 uppercase">Present</th>
+                                        <th className="px-3 min-[1360px]:px-6 py-4 text-center text-xs font-semibold text-gray-500 uppercase">Absent</th>
+                                        <th className="px-3 min-[1360px]:px-6 py-4 text-center text-xs font-semibold text-gray-500 uppercase">Status</th>
+                                        <th className="sticky right-0 bg-gray-50 px-3 min-[1360px]:px-6 py-4 text-right text-xs font-semibold text-gray-500 uppercase">Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-100">
+                                    {visibleDays.length === 0 && (
+                                        <tr>
+                                            <td colSpan={7} className="px-6 py-12 text-center text-gray-500">
+                                                <Calendar size={40} className="mx-auto mb-2 text-gray-300" />
+                                                <p className="font-medium">
+                                                    {days.length === 0 ? `${monthLabel} ${selectedYear} hasn't started yet.` : filter === "MARKED" ? `No register was marked in ${monthLabel}.` : "Every school day so far has been marked."}
+                                                </p>
                                             </td>
                                         </tr>
-                                    );
-                                })}
-                            </tbody>
-                        </table>
-                        <Pager total={visible.length} page={current} pageCount={pageCount} onPage={setPage} />
-                    </>
-                )}
-            </section>
+                                    )}
+                                    {pageRows.map((day) => {
+                                        return (
+                                            <tr key={day.date} className="group hover:bg-gray-50 transition-colors">
+                                                <td className="px-3 min-[1360px]:px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-800">
+                                                    {formatDate(day.date)}
+                                                </td>
+                                                <td className="px-3 min-[1360px]:px-6 py-4 whitespace-nowrap text-center text-sm text-gray-500">
+                                                    {day.dayName}
+                                                </td>
+                                                <td className="px-3 min-[1360px]:px-6 py-4 whitespace-nowrap text-center text-sm font-medium text-gray-600">
+                                                    {day.totalStudents}
+                                                </td>
+                                                <td className="px-3 min-[1360px]:px-6 py-4 whitespace-nowrap text-center">
+                                                    <span className="bg-green-100 text-green-700 px-3 py-1 rounded-full text-xs font-bold">
+                                                        {day.present}
+                                                    </span>
+                                                </td>
+                                                <td className="px-3 min-[1360px]:px-6 py-4 whitespace-nowrap text-center">
+                                                    <span className={`px-3 py-1 rounded-full text-xs font-bold ${day.absent === 0 ? 'bg-gray-100 text-gray-600' : 'bg-red-100 text-red-700'}`}>
+                                                        {day.absent}
+                                                    </span>
+                                                </td>
+                                                <td className="px-3 min-[1360px]:px-6 py-4 whitespace-nowrap text-center">
+                                                    {day.isMarked ? (
+                                                        <span className="text-xs font-medium text-emerald-600 flex items-center justify-center gap-1">
+                                                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                                                            Marked
+                                                        </span>
+                                                    ) : (
+                                                        <span className="text-xs text-gray-500">{isSunday(day.date) ? 'Sunday' : 'Not Marked'}</span>
+                                                    )}
+                                                </td>
+                                                <td className="sticky right-0 bg-white group-hover:bg-gray-50 px-3 min-[1360px]:px-6 py-4 whitespace-nowrap text-right transition-colors">
+                                                    {day.isMarked ? (
+                                                        <button
+                                                            onClick={() => { setDayFilter("ALL"); setViewDate(day.date); }}
+                                                            className="min-h-10 text-emerald-600 hover:text-emerald-700 font-semibold text-sm px-3 rounded-lg hover:bg-emerald-50 transition-colors"
+                                                        >
+                                                            View<span className="sr-only"> register for {formatDate(day.date)}</span>
+                                                        </button>
+                                                    ) : (
+                                                        <span className="text-gray-400 text-xs">—</span>
+                                                    )}
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
+                        <OldPager total={visibleDays.length} page={current} pageCount={pageCount} onPage={setPage} />
+                    </div>
+                </>
+            ) : (
+                <div className="text-center py-20 text-gray-500">
+                    <Calendar size={48} className="mx-auto mb-3 text-gray-300" />
+                    <p className="font-medium">No attendance history found for this month.</p>
+                </div>
+            )}
 
-            <Dialog open={!!viewDate} onClose={() => setViewDate(null)} labelledBy={dialogTitle} className="sm:max-w-lg">
-                {viewDate && (
-                    <>
-                        <DialogHeader accent="emerald" id={dialogTitle} title={longDay(viewDate)} subtitle={className} onClose={() => setViewDate(null)} />
-                        {dayQ.isFetching && !dayQ.data ? (
-                            <p className="px-6 py-16 text-center text-sm text-gray-500">Loading the register…</p>
-                        ) : dayQ.isError ? (
-                            <p className="px-6 py-16 text-center text-sm text-gray-500">The register couldn&apos;t be loaded. Close this and try again.</p>
-                        ) : dayQ.data ? (
+            {/* View Details Modal */}
+            {viewDate && (
+                <div role="dialog" aria-modal="true" aria-label={`Attendance on ${formatDate(viewDate)}`} className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+                    <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden">
+                        <div className="shrink-0 p-4 sm:p-6 border-b border-gray-100 flex justify-between items-center">
+                            <div>
+                                <h2 className="text-xl font-bold text-gray-800">Attendance Details</h2>
+                                <p className="text-sm text-gray-500 mt-1">{formatDate(viewDate)}</p>
+                            </div>
+                            <button
+                                onClick={() => setViewDate(null)}
+                                aria-label="Close"
+                                className="flex h-10 w-10 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-700 transition-colors"
+                            >
+                                <X size={22} />
+                            </button>
+                        </div>
+
+                        {dayQ.isError ? (
+                            <p className="min-h-0 flex-1 px-6 py-16 text-center text-sm text-gray-500">The register couldn&apos;t be loaded. Close this and try again.</p>
+                        ) : !dateDetails ? (
+                            <div className="flex justify-center py-16">
+                                <Loader2 className="w-8 h-8 animate-spin text-emerald-500" />
+                            </div>
+                        ) : (
                             <>
-                                <div className="border-b border-gray-200 px-4 py-3 sm:px-6">
-                                    <FilterChips
+                                {/* Stats */}
+                                <div className="shrink-0 px-6 py-4 bg-gray-50 border-b border-gray-100 flex justify-around">
+                                    <div className="text-center">
+                                        <p className="text-2xl font-bold text-gray-800">{dateDetails.present}</p>
+                                        <p className="text-xs text-gray-500">Present</p>
+                                    </div>
+                                    <div className="text-center">
+                                        <p className="text-2xl font-bold text-red-600">{dateDetails.absent}</p>
+                                        <p className="text-xs text-gray-500">Absent</p>
+                                    </div>
+                                    <div className="text-center">
+                                        <p className="text-2xl font-bold text-gray-800">{dateDetails.total}</p>
+                                        <p className="text-xs text-gray-500">Total</p>
+                                    </div>
+                                </div>
+
+                                <div className="shrink-0 px-4 sm:px-6 py-3 border-b border-gray-100">
+                                    <OldPills<RegisterFilter>
                                         label="Show"
-                                        layoutId="teacher-day-filter"
                                         value={dayFilter}
                                         onChange={setDayFilter}
                                         options={[
-                                            { value: "ALL", label: "Everyone", count: dayQ.data.total },
-                                            { value: "PRESENT", label: "Present", count: dayQ.data.present },
-                                            { value: "ABSENT", label: "Absent", count: dayQ.data.absent },
+                                            { value: "ALL", label: "Everyone", count: dateDetails.total },
+                                            { value: "PRESENT", label: "Present", count: dateDetails.present },
+                                            { value: "ABSENT", label: "Absent", count: dateDetails.absent },
                                         ]}
                                     />
                                 </div>
-                                <ul className="min-h-0 flex-1 divide-y divide-gray-100 overflow-y-auto">
-                                    {records.length === 0 ? (
-                                        <li className="px-6 py-10 text-center text-sm text-gray-500">{dayFilter === "ABSENT" ? "No one was absent." : "No one in this group."}</li>
-                                    ) : (
-                                        records.map((r) => (
-                                            <li key={r.studentId} className="flex items-center gap-3 px-4 py-3 sm:px-6">
-                                                <span className="w-10 shrink-0 text-sm tabular-nums text-gray-500">{r.classRoll ?? r.rollNumber}</span>
-                                                <span className="min-w-0 flex-1 truncate text-sm font-medium text-gray-900">{r.fullName}</span>
-                                                <AttendanceBadge status={r.status} />
+
+                                <div className="min-h-0 flex-1 overflow-y-auto px-4 sm:px-6 py-2">
+                                    {records.length === 0 && <p className="py-6 text-center text-sm text-gray-500">{dayFilter === "ABSENT" ? "No one was absent." : "No one in this group."}</p>}
+                                    <ul className="divide-y divide-gray-100">
+                                        {records.map((record) => (
+                                            <li key={record.studentId} className="flex items-center justify-between gap-3 py-3">
+                                                <div className="flex items-center space-x-3 min-w-0">
+                                                    <div className={`min-w-8 h-8 px-1 shrink-0 rounded-full flex items-center justify-center font-bold text-xs ${record.status === 'PRESENT' ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'}`}>
+                                                        {rollOf(record) ?? '?'}
+                                                    </div>
+                                                    <p className="text-sm font-medium text-gray-800 truncate">{record.fullName}</p>
+                                                </div>
+                                                <span className={`shrink-0 px-3 py-1 rounded-full text-xs font-bold ${record.status === 'PRESENT' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
+                                                    {record.status === 'PRESENT' ? 'Present' : 'Absent'}
+                                                </span>
                                             </li>
-                                        ))
-                                    )}
-                                </ul>
+                                        ))}
+                                    </ul>
+                                </div>
                             </>
-                        ) : null}
-                    </>
-                )}
-            </Dialog>
-        </div>
-    );
-}
+                        )}
 
-function Meter({ pct }: { pct: number }) {
-    return (
-        <span className="flex items-center gap-3">
-            <span aria-hidden="true" className="h-1.5 flex-1 overflow-hidden rounded-full bg-red-100">
-                <span className="block h-full rounded-full bg-emerald-500" style={{ width: `${pct}%` }} />
-            </span>
-            <span className="w-10 text-right text-sm tabular-nums text-gray-700">{pct}%</span>
-        </span>
-    );
-}
-
-function DayCard({ day, onOpen }: { day: AttendanceDay; onOpen: () => void }) {
-    const pct = day.isMarked ? Math.round((day.present / Math.max(1, day.present + day.absent)) * 100) : null;
-    const body = (
-        <>
-            <span className="flex items-baseline justify-between gap-3">
-                <span className="text-sm font-medium text-gray-900">{longDay(day.date)}</span>
-                {!day.isMarked && <span className="text-sm text-gray-400">{isSunday(day.date) ? "Sunday" : "Not marked"}</span>}
-            </span>
-            {pct !== null && (
-                <>
-                    <span className="mt-1 block text-sm tabular-nums text-gray-600">
-                        {day.present} present, <span className={day.absent ? "font-medium text-red-700" : ""}>{day.absent} absent</span>
-                    </span>
-                    <span className="mt-2 block">
-                        <Meter pct={pct} />
-                    </span>
-                </>
+                        <div className="shrink-0 p-4 sm:p-6 border-t border-gray-100 flex justify-end">
+                            <button
+                                onClick={() => setViewDate(null)}
+                                className="min-h-10 px-6 py-2 bg-gray-200 text-gray-700 rounded-lg font-semibold hover:bg-gray-300 transition-colors"
+                            >
+                                Close
+                            </button>
+                        </div>
+                    </div>
+                </div>
             )}
-        </>
-    );
-    return day.isMarked ? (
-        <button type="button" onClick={onOpen} className={`block w-full px-4 py-3.5 text-left hover:bg-gray-50 motion-safe:transition-colors sm:px-6 ${focusRing} focus-visible:ring-inset`}>
-            {body}
-            <span className="sr-only">View register</span>
-        </button>
-    ) : (
-        <div className="px-4 py-3.5 sm:px-6">{body}</div>
+        </div>
     );
 }
