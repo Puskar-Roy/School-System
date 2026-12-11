@@ -1,46 +1,42 @@
 "use client";
 
 import { useState } from "react";
-import LedgerPage, { type LedgerConfig, type LedgerDraft } from "@/components/super-admin/LedgerPage";
+import { TrendingDown } from "lucide-react";
 import {
-    useCreateExpenseMutation,
-    useDeleteExpenseMutation,
     useGetExpensesQuery,
+    useCreateExpenseMutation,
     useUpdateExpenseMutation,
+    useDeleteExpenseMutation,
     type ExpenseCategory,
 } from "@/redux/api/accountsApi";
+import { readAuthUser } from "@/components/accounts/helpers";
+import LedgerScreen, { type LedgerDraft, type LedgerScreenConfig } from "@/components/accounts/LedgerScreen";
 
-const CONFIG: LedgerConfig = {
+const CONFIG: LedgerScreenConfig = {
     noun: "expense",
-    title: "Expenses",
-    subtitle: "Money the school spends: salaries, bills, upkeep and supplies.",
-    verb: "Spent",
-    titleLabel: "Spent on",
-    titlePlaceholder: "e.g. Electricity bill for October",
-    titleColumn: "Description",
-    partyLabel: "Paid to",
-    partyPlaceholder: "e.g. CESC Ltd",
-    // Swatches sit on the navy-to-yellow summary band; the legend names each one.
+    title: "Expense Management",
+    subtitle: "Track and manage all school expenses",
+    addLabel: "Add Expense",
+    addIcon: TrendingDown,
+    summaryLabel: "Total Expenses",
+    titleLabel: "Reason",
+    titlePlaceholder: "e.g., Electricity Bill",
+    partyLabel: "Party Name",
+    partyPlaceholder: "e.g., Power Company",
+    otherPlaceholder: "e.g., Pest control",
+    // Swatches sit on the red summary card; the legend names each one.
     categories: [
         { key: "SALARIES", label: "Salaries", swatch: "bg-white" },
-        { key: "UTILITIES", label: "Utilities", swatch: "bg-yellow-200" },
-        { key: "MAINTENANCE", label: "Maintenance", swatch: "bg-yellow-400" },
-        { key: "SUPPLIES", label: "Supplies", swatch: "bg-sky-300" },
-        { key: "OTHER", label: "Other", swatch: "bg-slate-400" },
+        { key: "UTILITIES", label: "Utilities", swatch: "bg-red-200" },
+        { key: "MAINTENANCE", label: "Maintenance", swatch: "bg-amber-200" },
+        { key: "SUPPLIES", label: "Supplies", swatch: "bg-orange-300" },
+        { key: "OTHER", label: "Other", swatch: "bg-red-950/50" },
     ],
-    emptyHint: "Use Record expense to add a salary payment, bill or purchase.",
-    searchPlaceholder: "Search description, payee or cheque",
+    paymentModes: ["CASH", "NEFT", "CHEQUE", "ONLINE", "CARD"],
+    searchPlaceholder: "Search entries",
+    emptyHint: "Click “Add Expense” to add a salary payment, bill or purchase.",
+    tone: "red",
 };
-
-/** The signed-in accountant's name, for "Added by". The layout only renders pages after its auth check. */
-function readAccountantName() {
-    try {
-        const user = JSON.parse(localStorage.getItem("authUser") || "{}");
-        return (user.name ?? user.fullName ?? "Accounts office") as string;
-    } catch {
-        return "Accounts office";
-    }
-}
 
 const fields = (d: LedgerDraft) => ({
     date: d.date,
@@ -48,26 +44,40 @@ const fields = (d: LedgerDraft) => ({
     partyName: d.party || undefined,
     amount: d.amount,
     category: d.category as ExpenseCategory,
+    categoryName: d.categoryName,
     paymentMode: d.paymentMode,
     chequeNumber: d.chequeNumber,
 });
 
-export default function AccountsExpensesPage() {
-    const [addedBy] = useState(readAccountantName);
+export default function ExpensesPage() {
     const { data = [], isLoading, isError, refetch } = useGetExpensesQuery();
-    const [createExpense, { isLoading: creating }] = useCreateExpenseMutation();
-    const [updateExpense, { isLoading: updating }] = useUpdateExpenseMutation();
+    const [createExpense] = useCreateExpenseMutation();
+    const [updateExpense] = useUpdateExpenseMutation();
     const [deleteExpense] = useDeleteExpenseMutation();
+    // The server records who added an entry; the name is only sent along on create.
+    const [addedBy] = useState(() => readAuthUser().name);
+
+    const entries = data.map((e) => ({
+        id: e.id,
+        date: e.date.slice(0, 10),
+        createdAt: e.createdAt,
+        title: e.reason,
+        party: e.partyName ?? "",
+        category: e.category,
+        categoryName: e.categoryName ?? "",
+        amount: e.amount,
+        paymentMode: e.paymentMode,
+        chequeNumber: e.chequeNumber ?? "",
+        addedBy: e.addedBy,
+    }));
 
     return (
-        <LedgerPage
-            accent="yellow"
+        <LedgerScreen
             config={CONFIG}
-            records={data.map((r) => ({ ...r, title: r.reason, party: r.partyName }))}
+            entries={entries}
             isLoading={isLoading}
             isError={isError}
             refetch={refetch}
-            saving={creating || updating}
             onCreate={(d) => createExpense({ ...fields(d), addedBy }).unwrap()}
             onUpdate={(id, d) => updateExpense({ id, body: fields(d) }).unwrap()}
             onDelete={(id) => deleteExpense(id).unwrap()}

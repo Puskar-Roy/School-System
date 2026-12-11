@@ -1,41 +1,26 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { AlertTriangle, Bus, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, IndianRupee, RefreshCw, Users, UserX, XCircle } from "lucide-react";
+import Link from "next/link";
+import {
+    Eye, IndianRupee, Loader2, Search, Users,
+    ShieldCheck, ShieldX, Bus, BusFront, X, RefreshCw,
+} from "lucide-react";
 import toast from "react-hot-toast";
 import {
-    useGetClassroomsWithFeesQuery,
     useGetStudentFeesQuery,
     useUpdateExamEligibilityMutation,
     type StudentFeeRecord,
 } from "@/redux/api/accountsApi";
-import { heroGradient } from "@/components/accounts/brand";
-import {
-    EmptyState,
-    FilterChips,
-    PageHeader,
-    Pager,
-    Panel,
-    SearchBox,
-    Skeleton,
-    errorMessage,
-    focusRing,
-    initials,
-    inr,
-    paginate,
-    primaryBtn,
-    secondaryBtn,
-} from "@/components/accounts/ui";
-import { RecordPaymentDialog } from "../../feeForms";
-
-const payBtn = primaryBtn.replace("h-10", "h-8").replace("px-4", "px-3");
-
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+import { Tooltip } from "@/components/ui/tooltip";
+import { apiErrorMessage } from "@/lib/apiError";
+import { inr, MONTH_NAMES } from "@/components/accounts/helpers";
+import { Pager, Pill, PillRow, paginate } from "@/components/accounts/controls";
+import { ModalShell, RecordPaymentDialog } from "../../feeForms";
 
 type FeeStatus = "paid" | "partial" | "unpaid";
-type Filter = "all" | FeeStatus;
+type StatusFilter = "all" | FeeStatus;
 
 function statusOf(s: StudentFeeRecord): FeeStatus {
     if (s.isPaid) return "paid";
@@ -43,357 +28,433 @@ function statusOf(s: StudentFeeRecord): FeeStatus {
     return "unpaid";
 }
 
-// Roll numbers are strings; sort "2" before "10", and fall back to text order.
-function compareRoll(a: string, b: string) {
-    const na = Number(a);
-    const nb = Number(b);
-    if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
-    return a.localeCompare(b, "en-IN", { numeric: true });
+// Class roll order (1, 2, 3 …); students without a class roll yet come last, by name.
+// The admission roll ("rollNumber") is never shown or used for ordering here.
+function compareRoll(a: StudentFeeRecord, b: StudentFeeRecord) {
+    const ra = a.classRoll ?? Number.POSITIVE_INFINITY;
+    const rb = b.classRoll ?? Number.POSITIVE_INFINITY;
+    return ra !== rb ? ra - rb : a.fullName.localeCompare(b.fullName, "en-IN");
 }
+const rollText = (s: StudentFeeRecord) => (s.classRoll != null ? String(s.classRoll) : "—");
 
-export default function ClassFeesPage() {
+export default function StudentFeePage() {
     const params = useParams();
-    const classroomId = Array.isArray(params.id) ? params.id[0] : (params.id as string) ?? "";
+    const classroomId = Array.isArray(params.id) ? (params.id as string[])[0] : (params.id as string) ?? "";
 
-    const today = new Date();
-    const thisMonth = { month: today.getMonth() + 1, year: today.getFullYear() };
-    const [period, setPeriod] = useState(thisMonth);
-    const isThisMonth = period.month === thisMonth.month && period.year === thisMonth.year;
-    // Months that haven't started can't be paid yet, so unpaid there reads "Due" rather than "Unpaid".
-    const isPastMonth = period.year < thisMonth.year || (period.year === thisMonth.year && period.month < thisMonth.month);
-
-    const [query, setQuery] = useState("");
-    const [filter, setFilter] = useState<Filter>("all");
+    const [searchQuery, setSearchQuery] = useState("");
+    const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
     const [page, setPage] = useState(1);
-    const [pendingId, setPendingId] = useState<string | null>(null);
-    const [paying, setPaying] = useState<StudentFeeRecord | null>(null);
     const router = useRouter();
 
-    const { data: classrooms = [] } = useGetClassroomsWithFeesQuery();
+    // The month whose fees are shown. Months that haven't started can't be paid yet, so the pickers stop at this month.
+    const now = new Date();
+    const thisMonth = now.getMonth() + 1;
+    const thisYear = now.getFullYear();
+    const [month, setMonth] = useState(thisMonth);
+    const [year, setYear] = useState(thisYear);
+    const isPastMonth = year < thisYear || (year === thisYear && month < thisMonth);
+
     const { data: records = [], isLoading, isFetching, isError, refetch } = useGetStudentFeesQuery(
-        { classroomId, month: period.month, year: period.year },
+        { classroomId, month, year },
         { skip: !classroomId }
     );
-    const [updateEligibility] = useUpdateExamEligibilityMutation();
-
-    const classroom = classrooms.find((c) => c.classroomId === classroomId);
-    const className = classroom?.className ?? records[0]?.classroomName ?? "Class";
 
     // Students admitted after this month have nothing billed for it, so they aren't listed.
-    const sorted = useMemo(() => records.filter((r) => r.billable !== false).sort((a, b) => compareRoll(a.rollNumber ?? "", b.rollNumber ?? "")), [records]);
+    const sorted = useMemo(() => records.filter((r) => r.billable !== false).sort(compareRoll), [records]);
+    const classroomName = records[0]?.classroomName ?? "Classroom";
 
-    const counts = useMemo(() => {
-        const c = { all: sorted.length, paid: 0, partial: 0, unpaid: 0 };
-        for (const s of sorted) c[statusOf(s)]++;
-        return c;
-    }, [sorted]);
+    const q = searchQuery.trim().toLowerCase();
+    const display = sorted.filter(
+        (s) => (statusFilter === "all" || statusOf(s) === statusFilter) && (!q || s.fullName.toLowerCase().includes(q) || (s.classRoll != null && String(s.classRoll) === q))
+    );
 
     // totalAmount is what is still owed, so the month's bill is that plus what was received.
     const billed = sorted.reduce((sum, s) => sum + (s.totalAmount ?? 0) + (s.paidAmount ?? 0), 0);
     const collected = sorted.reduce((sum, s) => sum + (s.paidAmount ?? 0), 0);
     const share = billed > 0 ? Math.min(100, Math.round((collected / billed) * 100)) : 0;
+    const counts = useMemo(() => {
+        const c = { all: sorted.length, paid: 0, partial: 0, unpaid: 0 };
+        for (const s of sorted) c[statusOf(s)]++;
+        return c;
+    }, [sorted]);
+    const { pageCount, current, pageRows } = paginate(display, page);
 
-    const q = query.trim().toLowerCase();
-    const rows = sorted.filter((s) => (filter === "all" || statusOf(s) === filter) && (!q || s.fullName.toLowerCase().includes(q) || (s.rollNumber ?? "").toLowerCase().includes(q)));
-    const { pageCount, current, pageRows } = paginate(rows, page);
+    // Exam eligibility modal, and Record Payment
+    const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
+    const selectedStudent = sorted.find((s) => s.studentId === selectedStudentId) ?? null;
+    const [updateEligibility, { isLoading: isUpdatingEligibility }] = useUpdateExamEligibilityMutation();
+    const [paying, setPaying] = useState<StudentFeeRecord | null>(null);
 
-    const step = (delta: number) => {
-        setPage(1);
-        setPeriod((p) => {
-            const d = new Date(p.year, p.month - 1 + delta, 1);
-            return { month: d.getMonth() + 1, year: d.getFullYear() };
-        });
-    };
-
-    const toggleEligibility = async (s: StudentFeeRecord) => {
-        const next = !s.examEligibility;
-        setPendingId(s.studentId);
+    const handleToggleEligibility = async () => {
+        if (!selectedStudent) return;
+        const newVal = !selectedStudent.examEligibility;
         try {
-            await updateEligibility({ studentId: s.studentId, examEligibility: next }).unwrap();
-            toast.success(next ? `${s.fullName} is now eligible for exams.` : `${s.fullName} is no longer eligible for exams.`);
+            await updateEligibility({
+                studentId: selectedStudent.studentId,
+                examEligibility: newVal,
+            }).unwrap();
+            toast.success(newVal ? `${selectedStudent.fullName} is now eligible for exams.` : `${selectedStudent.fullName} is no longer eligible for exams.`);
+            setSelectedStudentId(null);
             refetch();
         } catch (err) {
-            toast.error(errorMessage(err, "Exam eligibility wasn't changed. Check your connection and try again."));
-        } finally {
-            setPendingId(null);
+            toast.error(apiErrorMessage(err, "Exam eligibility wasn't changed. Check your connection and try again."));
         }
     };
 
-    const periodLabel = `${MONTHS[period.month - 1]} ${period.year}`;
+    const changeMonth = (m: number) => {
+        setMonth(m);
+        setPage(1);
+    };
+    const changeYear = (y: number) => {
+        setYear(y);
+        setPage(1);
+        // Never land on a month that hasn't started.
+        if (y === thisYear && month > thisMonth) setMonth(thisMonth);
+    };
+    const isThisMonth = month === thisMonth && year === thisYear;
+    const monthOptions = MONTH_NAMES.map((label, i) => ({ value: i + 1, label })).filter((m) => year < thisYear || m.value <= thisMonth);
+    const yearOptions = [thisYear - 2, thisYear - 1, thisYear];
+    const periodLabel = `${MONTH_NAMES[month - 1]} ${year}`;
     const detailHref = (s: StudentFeeRecord) => `/accounts/student/${classroomId}/details/${s.studentId}`;
+    const selectClass = "bg-white text-sm text-gray-800 rounded-lg px-3 py-2 border border-gray-200 focus:ring-2 focus:ring-amber-500 focus:border-amber-500 outline-none";
 
     return (
-        <div className="max-w-7xl space-y-6">
-            <PageHeader
-                title={className}
-                subtitle="Each student's fees for the month. Open a student for their full year, or record a payment here."
-                crumb={{ href: "/accounts", label: "Fee management" }}
-                actions={
-                    <div className="flex items-center gap-1 rounded-lg border border-gray-200 bg-white p-1" role="group" aria-label="Month">
-                        <button type="button" onClick={() => step(-1)} aria-label="Previous month" className={`inline-flex h-8 w-8 items-center justify-center rounded-md text-gray-600 hover:bg-gray-100 ${focusRing}`}>
-                            <ChevronLeft size={18} aria-hidden="true" />
-                        </button>
-                        <p aria-live="polite" className="min-w-[8.5rem] text-center text-sm font-medium tabular-nums text-gray-900">{periodLabel}</p>
-                        <button
-                            type="button"
-                            onClick={() => step(1)}
-                            disabled={isThisMonth}
-                            aria-label="Next month"
-                            className={`inline-flex h-8 w-8 items-center justify-center rounded-md text-gray-600 hover:bg-gray-100 disabled:cursor-not-allowed disabled:text-gray-300 disabled:hover:bg-transparent ${focusRing}`}
-                        >
-                            <ChevronRight size={18} aria-hidden="true" />
-                        </button>
-                        {!isThisMonth && (
-                            <button type="button" onClick={() => { setPage(1); setPeriod(thisMonth); }} className={`h-8 rounded-md px-2.5 text-sm font-medium text-yellow-800 hover:bg-yellow-50 ${focusRing}`}>
-                                This month
-                            </button>
+        <div className="space-y-6">
+            {/* Header */}
+            <div className="flex items-center justify-between flex-wrap gap-4">
+                <div>
+                    <h1 className="text-3xl font-bold text-gray-800">{classroomName} — Students</h1>
+                    <p className="text-gray-500 text-sm mt-1">
+                        {sorted.length} {sorted.length === 1 ? "Student" : "Students"} · {periodLabel}
+                        {isFetching && !isLoading && (
+                            <span className="ml-2 inline-flex items-center gap-1"><RefreshCw size={12} aria-hidden="true" className="animate-spin" /> Updating...</span>
                         )}
-                    </div>
-                }
-            />
+                    </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                    {!isThisMonth && (
+                        <button type="button" onClick={() => { setMonth(thisMonth); setYear(thisYear); setPage(1); }} className="px-3 py-2 text-sm font-semibold text-amber-700 rounded-lg hover:bg-amber-50 transition-colors">
+                            This month
+                        </button>
+                    )}
+                    <label htmlFor="fee-month" className="sr-only">Month</label>
+                    <select id="fee-month" value={month} onChange={(e) => changeMonth(Number(e.target.value))} className={selectClass}>
+                        {monthOptions.map((m) => (
+                            <option key={m.value} value={m.value}>{m.label}</option>
+                        ))}
+                    </select>
+                    <label htmlFor="fee-year" className="sr-only">Year</label>
+                    <select id="fee-year" value={year} onChange={(e) => changeYear(Number(e.target.value))} className={selectClass}>
+                        {yearOptions.map((y) => (
+                            <option key={y} value={y}>{y}</option>
+                        ))}
+                    </select>
+                </div>
+            </div>
 
-            {/* Headline: what was billed for the month and how much of it has come in */}
-            <section aria-label={`Fees for ${periodLabel}`} className={`overflow-hidden rounded-xl p-5 sm:p-6 ${heroGradient}`}>
-                <p className="text-sm text-slate-300">Collected for {periodLabel}</p>
-                {isLoading ? (
-                    <div className="mt-2 space-y-3">
-                        <Skeleton onDark className="h-9 w-56" />
-                        <Skeleton onDark className="h-2 w-full" />
-                    </div>
-                ) : (
-                    <>
-                        <p className="mt-1 flex flex-wrap items-baseline gap-x-2 tabular-nums">
-                            <span className="text-3xl font-bold sm:text-4xl">{inr(collected)}</span>
-                            <span className="text-slate-300">of {inr(billed)} billed</span>
-                        </p>
-                        <div
-                            role="meter"
-                            aria-label="Share of the month's fees collected"
-                            aria-valuemin={0}
-                            aria-valuemax={100}
-                            aria-valuenow={share}
-                            className="mt-4 h-2 overflow-hidden rounded-full bg-white/10"
-                        >
-                            <div className="h-full rounded-full bg-yellow-400 motion-safe:transition-[width] motion-safe:duration-500" style={{ width: `${share}%` }} />
-                        </div>
-                        <p className="mt-2 text-sm text-slate-400">
-                            {billed === 0 ? "Nothing has been billed for this month yet." : `${share}% collected, ${inr(Math.max(0, billed - collected))} still to come in.`}
-                        </p>
-                    </>
-                )}
-                <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-white/10 pt-5 lg:grid-cols-4">
-                    <Figure label="Students" value={counts.all} loading={isLoading} />
-                    <Figure label="Paid" value={counts.paid} loading={isLoading} tone="text-emerald-300" />
-                    <Figure label="Part paid" value={counts.partial} loading={isLoading} tone={counts.partial ? "text-orange-300" : undefined} />
-                    <Figure label={isPastMonth ? "Unpaid" : "Not paid yet"} value={counts.unpaid} loading={isLoading} tone={counts.unpaid ? (isPastMonth ? "text-rose-300" : "text-orange-300") : undefined} />
+            {/* What was billed for the month, and how much has come in */}
+            <section aria-label={`Fees for ${periodLabel}`} className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <div className="lg:col-span-1 bg-white rounded-xl shadow-md p-5 border-l-4 border-green-500">
+                    <p className="text-sm font-medium text-gray-600">Collected for {periodLabel}</p>
+                    {isLoading ? (
+                        <div aria-hidden="true" className="mt-3 h-9 w-40 rounded bg-gray-100 animate-pulse" />
+                    ) : (
+                        <>
+                            <p className="mt-2 text-3xl font-bold text-gray-800">{inr(collected)} <span className="text-base font-medium text-gray-500">of {inr(billed)} billed</span></p>
+                            <div role="meter" aria-label="Share of the month's fees collected" aria-valuemin={0} aria-valuemax={100} aria-valuenow={share} className="mt-3 h-2 rounded-full bg-gray-100 overflow-hidden">
+                                <div className="h-full rounded-full bg-green-500 transition-[width] duration-500" style={{ width: `${share}%` }} />
+                            </div>
+                            <p className="mt-2 text-xs text-gray-500">
+                                {billed === 0 ? "Nothing has been billed for this month yet." : `${share}% collected, ${inr(Math.max(0, billed - collected))} still to come in.`}
+                            </p>
+                        </>
+                    )}
+                </div>
+                <dl className="lg:col-span-2 grid grid-cols-2 sm:grid-cols-4 gap-px overflow-hidden rounded-xl border border-gray-100 bg-gray-100 shadow-md">
+                    <CountCard label="Students" value={counts.all} loading={isLoading} tone="border-amber-500" />
+                    <CountCard label="Paid" value={counts.paid} loading={isLoading} tone="border-green-500" />
+                    <CountCard label="Part paid" value={counts.partial} loading={isLoading} tone="border-amber-400" />
+                    <CountCard label={isPastMonth ? "Unpaid" : "Not paid yet"} value={counts.unpaid} loading={isLoading} tone={isPastMonth ? "border-red-500" : "border-orange-400"} />
                 </dl>
             </section>
 
-            <Panel
-                title="Students"
-                subtitle={isLoading ? "Loading…" : `${counts.all} in this class, in roll order`}
-                action={
-                    isFetching && !isLoading ? (
-                        <span className="inline-flex items-center gap-1.5 text-sm text-gray-500">
-                            <RefreshCw size={14} aria-hidden="true" className="motion-safe:animate-spin" />
-                            Updating
-                        </span>
-                    ) : undefined
-                }
-            >
-                <div className="space-y-3 px-4 pb-4 pt-4 sm:px-6">
-                    <SearchBox
-                        id="class-fee-search"
-                        label="Search students"
-                        value={query}
-                        onChange={(v) => {
-                            setQuery(v);
-                            setPage(1);
-                        }}
-                        placeholder="Search by name or roll number"
-                        className="sm:max-w-sm"
-                    />
-                    <FilterChips<Filter>
-                        label="Filter by fee status"
-                        value={filter}
-                        onChange={(v) => {
-                            setFilter(v);
-                            setPage(1);
-                        }}
-                        layoutId="class-fee-filter"
-                        options={[
-                            { value: "all", label: "All", count: counts.all },
-                            { value: "paid", label: "Paid", count: counts.paid },
-                            { value: "partial", label: "Part paid", count: counts.partial },
-                            { value: "unpaid", label: isPastMonth ? "Unpaid" : "Not paid yet", count: counts.unpaid },
-                        ]}
-                    />
+            {/* Search */}
+            <div className="bg-white rounded-xl shadow-sm p-4 border border-gray-100">
+                <div className="flex flex-wrap items-center gap-3">
+                    <div className="relative max-w-md flex-1 min-w-[200px]">
+                        <Search size={16} aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" />
+                        <label htmlFor="class-fee-search" className="sr-only">Search students</label>
+                        <input
+                            id="class-fee-search"
+                            type="text"
+                            placeholder="Search student by name or roll number..."
+                            value={searchQuery}
+                            onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
+                            className="w-full pl-10 pr-4 py-2 text-sm border border-gray-200 rounded-lg focus:ring-2 focus:ring-amber-500 focus:border-amber-500 outline-none text-gray-900"
+                        />
+                    </div>
                 </div>
-
-                {isLoading ? (
-                    <ul aria-hidden="true" className="divide-y divide-gray-100 border-t border-gray-200">
-                        {Array.from({ length: 5 }, (_, i) => (
-                            <li key={i} className="flex items-center gap-3 px-4 py-4 sm:px-6">
-                                <Skeleton className="h-9 w-9 rounded-full" />
-                                <div className="flex-1 space-y-2">
-                                    <Skeleton className="h-4 w-40" />
-                                    <Skeleton className="h-3 w-24" />
-                                </div>
-                            </li>
+                <div className="mt-3">
+                    <PillRow label="Filter by fee status">
+                        {([
+                            ["all", "All", counts.all],
+                            ["paid", "Paid", counts.paid],
+                            ["partial", "Part paid", counts.partial],
+                            ["unpaid", isPastMonth ? "Unpaid" : "Not paid yet", counts.unpaid],
+                        ] as [StatusFilter, string, number][]).map(([key, label, n]) => (
+                            <Pill key={key} active={statusFilter === key} onClick={() => { setStatusFilter(key); setPage(1); }} count={isLoading ? "…" : n}>{label}</Pill>
                         ))}
-                    </ul>
-                ) : isError ? (
-                    <EmptyState
-                        icon={<XCircle size={32} />}
-                        title="The fee list didn't load"
-                        hint="It might be a temporary problem — try again in a moment."
-                        action={
-                            <button type="button" onClick={() => refetch()} className={secondaryBtn}>
+                    </PillRow>
+                </div>
+            </div>
+
+            {/* Student List */}
+            <div className="bg-white rounded-xl shadow-md border-t-4 border-amber-500 overflow-hidden" aria-busy={isFetching}>
+                <div>
+                    {isLoading ? (
+                        <div className="flex justify-center py-12">
+                            <Loader2 className="w-8 h-8 animate-spin text-amber-500" />
+                        </div>
+                    ) : isError ? (
+                        <div className="text-center py-12">
+                            <Users size={40} className="mx-auto mb-3 text-gray-300" />
+                            <p className="text-gray-700 font-medium">The fee list didn&apos;t load</p>
+                            <p className="text-gray-500 text-sm mt-1">It might be a temporary problem — try again in a moment.</p>
+                            <button type="button" onClick={() => refetch()} className="mt-4 px-5 py-2 bg-amber-500 text-white rounded-lg hover:bg-amber-600 transition-colors font-medium shadow-md">
                                 Try again
                             </button>
-                        }
-                    />
-                ) : sorted.length === 0 ? (
-                    <EmptyState icon={<Users size={32} />} title="No students in this class" hint="Students show here once the principal admits them to this class." />
-                ) : rows.length === 0 ? (
-                    <EmptyState
-                        title="No students match"
-                        hint="Try another name or roll number, or show every status."
-                        action={
+                        </div>
+                    ) : sorted.length === 0 ? (
+                        <div className="text-center py-12">
+                            <Users size={40} className="mx-auto mb-3 text-gray-300" />
+                            <p className="text-gray-500 font-medium">No students in this class</p>
+                            <p className="text-gray-500 text-sm mt-1">Students show here once the principal admits them to this class.</p>
+                        </div>
+                    ) : display.length === 0 ? (
+                        <div className="text-center py-12">
+                            <Users size={40} className="mx-auto mb-3 text-gray-300" />
+                            <p className="text-gray-500 font-medium">No students found</p>
                             <button
                                 type="button"
-                                onClick={() => {
-                                    setQuery("");
-                                    setFilter("all");
-                                }}
-                                className={secondaryBtn}
+                                onClick={() => { setSearchQuery(""); setStatusFilter("all"); setPage(1); }}
+                                className="mt-3 text-sm font-semibold text-amber-700 hover:underline"
                             >
-                                Clear filters
+                                Clear search and filters
                             </button>
-                        }
-                    />
-                ) : (
-                    <>
-                        {/* Cards below xl */}
-                        <ul className="divide-y divide-gray-100 border-t border-gray-200 xl:hidden">
+                        </div>
+                    ) : (
+                        <>
+                        {/* Phones: one student per row, actions as full-width buttons */}
+                        <ul className="divide-y divide-gray-100 lg:hidden">
                             {pageRows.map((s) => (
-                                <li key={s.studentId} className="px-4 py-4 sm:px-6">
+                                <li key={s.studentId} className="p-4">
                                     <div className="flex items-start gap-3">
-                                        <Avatar name={s.fullName} />
+                                        <div className="w-10 h-10 shrink-0 rounded-full bg-amber-100 flex items-center justify-center text-amber-700 font-bold">
+                                            {s.fullName.charAt(0)}
+                                        </div>
                                         <div className="min-w-0 flex-1">
-                                            <Link href={detailHref(s)} className={`block truncate rounded-sm font-medium text-gray-900 hover:text-yellow-800 ${focusRing}`}>
-                                                {s.fullName}
-                                            </Link>
-                                            <p className="text-sm text-gray-500">
-                                                Roll <span className="tabular-nums">{s.rollNumber || "not set"}</span>
-                                            </p>
+                                            <Link href={detailHref(s)} className="font-semibold text-gray-900 hover:text-amber-700">{s.fullName}</Link>
+                                            <p className="text-sm text-gray-600">Class roll {rollText(s)}</p>
                                             <div className="mt-2 flex flex-wrap items-center gap-2">
-                                                <StatusBadge status={statusOf(s)} past={isPastMonth} />
-                                                <TransportTag opted={s.transportOpted} />
-                                                {s.isActive === false && <LeftTag />}
+                                                {s.transportOpted ? (
+                                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-100 text-blue-700 rounded-full text-xs font-bold"><BusFront size={12} /> Transport</span>
+                                                ) : (
+                                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-gray-100 text-gray-600 rounded-full text-xs font-bold"><Bus size={12} /> No transport</span>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSelectedStudentId(s.studentId)}
+                                                    aria-label={`Exam eligibility for ${s.fullName}: ${s.examEligibility ? "eligible" : "not eligible"}. Change`}
+                                                    className={`inline-flex min-h-8 items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold ${s.examEligibility ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}
+                                                >
+                                                    {s.examEligibility ? <><ShieldCheck size={12} /> Eligible</> : <><ShieldX size={12} /> Not Eligible</>}
+                                                </button>
+                                                {s.isActive === false && <span className="px-2 py-0.5 bg-gray-100 text-gray-600 rounded-full text-[11px] font-bold">Left school</span>}
                                             </div>
-                                            <p className="mt-2 text-sm tabular-nums text-gray-700">
-                                                <Amount s={s} />
-                                            </p>
+                                        </div>
+                                        <div className="shrink-0 text-right">
+                                            <FeeCell s={s} past={isPastMonth} />
                                         </div>
                                     </div>
-                                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 pl-12">
-                                        <EligibilitySwitch s={s} pending={pendingId === s.studentId} onToggle={() => toggleEligibility(s)} />
-                                        <div className="flex flex-wrap gap-2">
-                                            {!s.isPaid && (
-                                                <button type="button" onClick={() => setPaying(s)} aria-label={`Record payment for ${s.fullName}`} className={payBtn}>
-                                                    <IndianRupee size={14} aria-hidden="true" />
-                                                    Record payment
-                                                </button>
-                                            )}
-                                            <Link href={detailHref(s)} className={`${secondaryBtn} h-8`} aria-label={`View fees for ${s.fullName}`}>
-                                                View fees
-                                                <ChevronRight size={14} aria-hidden="true" />
-                                            </Link>
-                                        </div>
+                                    <div className={`mt-3 grid gap-2 ${s.isPaid ? "grid-cols-1" : "grid-cols-2"}`}>
+                                        {!s.isPaid && (
+                                            <button type="button" onClick={() => setPaying(s)} className="flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-green-600 text-sm font-semibold text-white hover:bg-green-700">
+                                                <IndianRupee size={15} /> Record Payment
+                                            </button>
+                                        )}
+                                        <Link href={detailHref(s)} className="flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-emerald-100 text-sm font-semibold text-emerald-700 hover:bg-emerald-200">
+                                            <Eye size={15} /> View Details
+                                        </Link>
                                     </div>
                                 </li>
                             ))}
                         </ul>
-
-                        {/* Table from xl up */}
-                        <div className="relative hidden overflow-x-auto border-t border-gray-200 xl:block">
-                            <table className="w-full text-left text-sm">
-                                <thead className="whitespace-nowrap bg-gray-50 text-gray-500">
-                                    <tr>
-                                        <th scope="col" aria-sort="ascending" className="py-3 pl-6 pr-3 font-medium">Roll</th>
-                                        <th scope="col" className="px-3 py-3 font-medium">Student</th>
-                                        <th scope="col" className="px-3 py-3 font-medium">Transport</th>
-                                        <th scope="col" className="px-3 py-3 text-right font-medium">Still owed</th>
-                                        <th scope="col" className="px-3 py-3 text-right font-medium">Paid</th>
-                                        <th scope="col" className="px-3 py-3 font-medium">Status</th>
-                                        <th scope="col" className="px-3 py-3 font-medium">Exams</th>
-                                        <th scope="col" className="py-3 pl-3 pr-6 text-right font-medium">
-                                            <span className="sr-only">Actions</span>
-                                        </th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-gray-100">
-                                    {pageRows.map((s) => (
-                                        <tr
-                                            key={s.studentId}
-                                            // A click anywhere on the row opens the student's fees, except on its own controls.
-                                            onClick={(e) => !(e.target as HTMLElement).closest("a, button") && router.push(detailHref(s))}
-                                            className="cursor-pointer hover:bg-yellow-50/40"
-                                        >
-                                            <td className="py-3 pl-6 pr-3 tabular-nums text-gray-900">{s.rollNumber || <span className="text-gray-500">None</span>}</td>
-                                            <td className="px-3 py-3">
-                                                <div className="flex items-center gap-3">
-                                                    <Avatar name={s.fullName} />
-                                                    <Link href={detailHref(s)} className={`max-w-[14rem] truncate rounded-sm font-medium text-gray-900 hover:text-yellow-800 hover:underline underline-offset-4 2xl:max-w-xs ${focusRing}`}>
-                                                        {s.fullName}
-                                                    </Link>
+                        <div className="hidden overflow-x-auto lg:block">
+                        <table className="w-full">
+                            <thead className="bg-gray-50 border-b border-gray-200">
+                                <tr>
+                                    <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Roll No.</th>
+                                    <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Student Name</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-600 uppercase">Transport</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-600 uppercase">Exam Eligibility</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-600 uppercase">Fees</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-600 uppercase">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-100">
+                                {pageRows.map((s) => (
+                                    <tr
+                                        key={s.studentId}
+                                        // A click anywhere on the row opens the student's fees, except on its own buttons and links.
+                                        onClick={(e) => !(e.target as HTMLElement).closest("a, button") && router.push(detailHref(s))}
+                                        className="hover:bg-gray-50 transition-colors cursor-pointer"
+                                    >
+                                        <td className="px-6 py-4 text-sm font-medium text-gray-600">{s.classRoll != null ? s.classRoll : <span className="text-gray-400" title="No class roll yet">—</span>}</td>
+                                        <td className="px-6 py-4">
+                                            <div className="flex items-center gap-3">
+                                                <div className="w-9 h-9 shrink-0 rounded-full bg-amber-100 flex items-center justify-center text-amber-700 font-bold text-sm">
+                                                    {s.fullName.charAt(0)}
                                                 </div>
-                                            </td>
-                                            <td className="px-3 py-3">
-                                                <span className="flex flex-wrap gap-1">
-                                                    <TransportTag opted={s.transportOpted} />
-                                                    {s.isActive === false && <LeftTag />}
-                                                </span>
-                                            </td>
-                                            <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums text-gray-900">{inr(s.totalAmount)}</td>
-                                            <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums text-gray-700">{s.paidAmount > 0 ? inr(s.paidAmount) : <span className="text-gray-500">None</span>}</td>
-                                            <td className="px-3 py-3">
-                                                <StatusBadge status={statusOf(s)} past={isPastMonth} />
-                                            </td>
-                                            <td className="px-3 py-3">
-                                                <EligibilitySwitch s={s} pending={pendingId === s.studentId} onToggle={() => toggleEligibility(s)} />
-                                            </td>
-                                            <td className="py-3 pl-3 pr-6">
-                                                <div className="flex justify-end gap-2">
-                                                    {!s.isPaid && (
-                                                        <button type="button" onClick={() => setPaying(s)} aria-label={`Record payment for ${s.fullName}`} className={`${payBtn} whitespace-nowrap`}>
-                                                            <IndianRupee size={14} aria-hidden="true" />
-                                                            Record payment
-                                                        </button>
+                                                <div className="min-w-0">
+                                                    <span className="text-sm font-semibold text-gray-800">{s.fullName}</span>
+                                                    {s.isActive === false && (
+                                                        <span className="mt-0.5 flex w-fit items-center px-2 py-0.5 bg-gray-100 text-gray-600 rounded-full text-[10px] font-bold whitespace-nowrap">Left school</span>
                                                     )}
-                                                    <Link href={detailHref(s)} className={`${secondaryBtn} h-8 whitespace-nowrap`} aria-label={`View fees for ${s.fullName}`}>
-                                                        View fees
-                                                        <ChevronRight size={14} aria-hidden="true" />
-                                                    </Link>
                                                 </div>
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
+                                            </div>
+                                        </td>
+                                        <td className="px-6 py-4 text-center">
+                                            {s.transportOpted ? (
+                                                <span className="inline-flex items-center gap-1 px-3 py-1 bg-blue-100 text-blue-700 rounded-full text-xs font-bold whitespace-nowrap">
+                                                    <BusFront size={12} /> Yes
+                                                </span>
+                                            ) : (
+                                                <span className="inline-flex items-center gap-1 px-3 py-1 bg-gray-100 text-gray-600 rounded-full text-xs font-bold whitespace-nowrap">
+                                                    <Bus size={12} /> No
+                                                </span>
+                                            )}
+                                        </td>
+                                        <td className="px-6 py-4 text-center">
+                                            <button
+                                                type="button"
+                                                onClick={() => setSelectedStudentId(s.studentId)}
+                                                aria-label={`Exam eligibility for ${s.fullName}: ${s.examEligibility ? "eligible" : "not eligible"}. Change`}
+                                                className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap transition-colors ${
+                                                    s.examEligibility
+                                                        ? 'bg-green-100 text-green-700 hover:bg-green-200'
+                                                        : 'bg-red-100 text-red-700 hover:bg-red-200'
+                                                }`}
+                                                title="Click to toggle exam eligibility"
+                                            >
+                                                {s.examEligibility ? (
+                                                    <><ShieldCheck size={12} /> Eligible</>
+                                                ) : (
+                                                    <><ShieldX size={12} /> Not Eligible</>
+                                                )}
+                                            </button>
+                                        </td>
+                                        <td className="px-6 py-4 text-center">
+                                            <FeeCell s={s} past={isPastMonth} />
+                                        </td>
+                                        <td className="px-6 py-4 text-center">
+                                            <div className="flex items-center justify-center gap-2">
+                                                {!s.isPaid && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setPaying(s)}
+                                                        aria-label={`Record payment for ${s.fullName}`}
+                                                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-green-600 text-white hover:bg-green-700 rounded-lg transition-colors text-xs font-semibold whitespace-nowrap"
+                                                    >
+                                                        <IndianRupee size={14} />
+                                                        Record Payment
+                                                    </button>
+                                                )}
+                                                <Tooltip content="View Fee Details" side="top">
+                                                    <Link
+                                                        href={detailHref(s)}
+                                                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-100 text-emerald-700 hover:bg-emerald-200 rounded-lg transition-colors text-xs font-semibold whitespace-nowrap"
+                                                    >
+                                                        <Eye size={14} />
+                                                        View Details
+                                                    </Link>
+                                                </Tooltip>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
                         </div>
+                        </>
+                    )}
+                </div>
+                {!isLoading && !isError && display.length > 0 && <Pager total={display.length} page={current} pageCount={pageCount} onPage={setPage} />}
+            </div>
 
-                        <Pager total={rows.length} page={current} pageCount={pageCount} onPage={setPage} />
-                    </>
-                )}
-            </Panel>
+            {/* Exam Eligibility Modal */}
+            {selectedStudent && (
+                <ModalShell labelledBy="eligibility-title" onClose={() => setSelectedStudentId(null)}>
+                    <div className={`shrink-0 p-5 flex items-center justify-between text-white ${selectedStudent.examEligibility ? 'bg-green-600' : 'bg-red-600'}`}>
+                        <div className="flex items-center gap-3">
+                            {selectedStudent.examEligibility ? <ShieldCheck size={28} /> : <ShieldX size={28} />}
+                            <div>
+                                <h3 id="eligibility-title" className="text-xl font-bold">Exam Eligibility</h3>
+                                <p className="text-sm opacity-80">{selectedStudent.fullName}</p>
+                            </div>
+                        </div>
+                        <button type="button" onClick={() => setSelectedStudentId(null)} aria-label="Close" className="p-1 hover:bg-white/20 rounded transition-colors">
+                            <X size={20} />
+                        </button>
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-y-auto p-6 bg-white">
+                        <div className="text-center mb-6">
+                            <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-base font-bold mb-3 ${
+                                selectedStudent.examEligibility ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'
+                            }`}>
+                                {selectedStudent.examEligibility
+                                    ? <><ShieldCheck size={18} /> Currently Eligible</>
+                                    : <><ShieldX size={18} /> Currently Not Eligible</>}
+                            </div>
+                            <p className="text-gray-600 text-sm">
+                                {selectedStudent.examEligibility
+                                    ? 'This student can appear for exams.'
+                                    : 'This student is NOT eligible to appear for exams.'}
+                            </p>
+                        </div>
+                        <div className="flex gap-3">
+                            <button
+                                type="button"
+                                onClick={() => setSelectedStudentId(null)}
+                                className="flex-1 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 font-medium"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleToggleEligibility}
+                                disabled={isUpdatingEligibility}
+                                className={`flex-1 px-4 py-2 text-white rounded-lg font-medium disabled:opacity-50 ${
+                                    selectedStudent.examEligibility ? 'bg-red-600 hover:bg-red-700' : 'bg-green-600 hover:bg-green-700'
+                                }`}
+                            >
+                                {isUpdatingEligibility ? (
+                                    <span className="flex items-center justify-center gap-2">
+                                        <Loader2 className="animate-spin" size={16} /> Updating...
+                                    </span>
+                                ) : (
+                                    selectedStudent.examEligibility ? 'Mark as Not Eligible' : 'Mark as Eligible'
+                                )}
+                            </button>
+                        </div>
+                    </div>
+                </ModalShell>
+            )}
 
             <RecordPaymentDialog
                 student={paying}
                 classroomId={classroomId}
-                month={period.month}
-                year={period.year}
+                month={month}
+                year={year}
                 onClose={() => setPaying(null)}
                 onDone={() => {
                     setPaying(null);
@@ -404,94 +465,36 @@ export default function ClassFeesPage() {
     );
 }
 
-function Figure({ label, value, loading, tone }: { label: string; value: number; loading: boolean; tone?: string }) {
+/** The month's fee status as a word badge, with the amount underneath. */
+function FeeCell({ s, past }: { s: StudentFeeRecord; past: boolean }) {
+    const status = statusOf(s);
+    const badge =
+        status === "paid"
+            ? { label: "Paid", cls: "bg-green-100 text-green-700" }
+            : status === "partial"
+                ? { label: "Part Paid", cls: "bg-amber-100 text-amber-700" }
+                : past
+                    ? { label: "Unpaid", cls: "bg-red-100 text-red-700" }
+                    : { label: "Not Paid Yet", cls: "bg-orange-100 text-orange-700" };
+    const amount =
+        status === "paid"
+            ? `${inr(s.paidAmount || s.totalAmount)} paid`
+            : status === "partial"
+                ? `${inr(s.paidAmount)} paid, ${inr(s.totalAmount)} left`
+                : `${inr(s.totalAmount)} due`;
     return (
-        <div>
-            <dt className="text-sm text-slate-300">{label}</dt>
-            <dd className={`mt-0.5 text-2xl font-semibold tabular-nums ${tone ?? "text-white"}`}>{loading ? <Skeleton onDark className="h-7 w-10" /> : value.toLocaleString("en-IN")}</dd>
+        <div className="whitespace-nowrap">
+            <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold ${badge.cls}`}>{badge.label}</span>
+            <p className="mt-1 text-xs text-gray-500">{amount}</p>
         </div>
     );
 }
 
-function Avatar({ name }: { name: string }) {
+function CountCard({ label, value, loading, tone }: { label: string; value: number; loading: boolean; tone: string }) {
     return (
-        <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-yellow-50 text-xs font-semibold text-yellow-800 ring-1 ring-yellow-100">
-            {initials(name)}
-        </span>
-    );
-}
-
-function Amount({ s }: { s: StudentFeeRecord }) {
-    const status = statusOf(s);
-    if (status === "paid") return <>{inr(s.paidAmount || s.totalAmount)} paid</>;
-    if (status === "partial") return <>{inr(s.paidAmount)} paid, {inr(s.totalAmount)} left</>;
-    return <>{inr(s.totalAmount)} due</>;
-}
-
-/** Paid, part paid or not paid, always with an icon and a word. */
-function StatusBadge({ status, past }: { status: FeeStatus; past: boolean }) {
-    if (status === "paid")
-        return (
-            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800 ring-1 ring-emerald-100">
-                <CheckCircle2 size={13} aria-hidden="true" />
-                Paid
-            </span>
-        );
-    if (status === "partial")
-        return (
-            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-orange-50 px-2.5 py-0.5 text-xs font-medium text-orange-800 ring-1 ring-orange-100">
-                <CircleDashed size={13} aria-hidden="true" />
-                Part paid
-            </span>
-        );
-    return past ? (
-        <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-800 ring-1 ring-red-100">
-            <XCircle size={13} aria-hidden="true" />
-            Unpaid
-        </span>
-    ) : (
-        <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-orange-50 px-2.5 py-0.5 text-xs font-medium text-orange-800 ring-1 ring-orange-100">
-            <AlertTriangle size={13} aria-hidden="true" />
-            Not paid yet
-        </span>
-    );
-}
-
-/** The student has left the school; listed only while they still owe money. */
-function LeftTag() {
-    return (
-        <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-700 ring-1 ring-gray-200">
-            <UserX size={13} aria-hidden="true" />
-            Left school
-        </span>
-    );
-}
-
-function TransportTag({ opted }: { opted: boolean }) {
-    return (
-        <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ${opted ? "bg-gray-100 text-gray-700" : "text-gray-500"}`}>
-            <Bus size={13} aria-hidden="true" />
-            {opted ? "Transport" : "No transport"}
-        </span>
-    );
-}
-
-function EligibilitySwitch({ s, pending, onToggle }: { s: StudentFeeRecord; pending: boolean; onToggle: () => void }) {
-    const on = s.examEligibility;
-    return (
-        <span className="inline-flex items-center gap-2">
-            <button
-                type="button"
-                role="switch"
-                aria-checked={on}
-                aria-label={`Exam eligibility for ${s.fullName}`}
-                disabled={pending}
-                onClick={onToggle}
-                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full motion-safe:transition-colors disabled:cursor-wait disabled:opacity-60 ${focusRing} focus-visible:ring-offset-2 ${on ? "bg-emerald-600" : "bg-gray-300"}`}
-            >
-                <span aria-hidden="true" className={`inline-block h-5 w-5 rounded-full bg-white shadow motion-safe:transition-transform ${on ? "translate-x-[1.375rem]" : "translate-x-0.5"}`} />
-            </button>
-            <span className={`whitespace-nowrap text-sm ${on ? "text-gray-700" : "text-red-700"}`}>{on ? "Eligible" : "Not eligible"}</span>
-        </span>
+        <div className={`bg-white p-4 sm:p-5 border-t-4 ${tone}`}>
+            <dt className="text-sm font-medium text-gray-600">{label}</dt>
+            <dd className="mt-2 text-3xl font-bold text-gray-800">{loading ? <span aria-hidden="true" className="inline-block h-8 w-10 rounded bg-gray-100 animate-pulse align-middle" /> : value.toLocaleString("en-IN")}</dd>
+        </div>
     );
 }
