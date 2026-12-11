@@ -276,6 +276,16 @@ export const principalApi = baseApi.injectEndpoints({
             query: (body) => ({ url: '/principal/students', method: 'POST', body }),
         }),
 
+        // PATCH /principal/students/:id/personal and /academic (existing endpoints). Only the fields sent are changed.
+        updateStudentPersonal: builder.mutation<unknown, { studentId: string; data: { fullName?: string; dob?: string; gender?: string; residentialAddress?: string; primaryContact?: string; secondaryContact?: string; email?: string } }>({
+            query: ({ studentId, data }) => ({ url: `/principal/students/${studentId}/personal`, method: 'PATCH', body: data }),
+            invalidatesTags: ['StudentDetail'],
+        }),
+        updateStudentAcademic: builder.mutation<unknown, { studentId: string; data: { parentName?: string; parentContact?: string } }>({
+            query: ({ studentId, data }) => ({ url: `/principal/students/${studentId}/academic`, method: 'PATCH', body: data }),
+            invalidatesTags: ['StudentDetail'],
+        }),
+
         promoteStudents: builder.mutation<unknown, { studentIds: string[]; targetClassroomId: string }>({
             query: (body) => ({ url: '/principal/promote', method: 'POST', body }),
         }),
@@ -325,6 +335,8 @@ export const {
     useAddStudentMutation,
     useGetNextClassroomsQuery,
     usePromoteStudentsMutation,
+    useUpdateStudentPersonalMutation,
+    useUpdateStudentAcademicMutation,
     useGetAllStudentsQuery,
     useGetAllTeachersQuery,
     useGetSubjectsByClassroomQuery,

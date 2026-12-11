@@ -201,13 +201,16 @@ export interface ProfitLoss {
     netBalance: number;
 }
 
-export const accountsApi = baseApi.injectEndpoints({
+// Cache tags so Accounts pages refresh themselves after a change: income and expense edits update Analysis,
+// payments update Latest payments and the class lists, and fee edits update every fee view.
+export const accountsApi = baseApi.enhanceEndpoints({ addTagTypes: ['AccountsIncome', 'AccountsExpense', 'AccountsBalance', 'AccountsFees', 'AccountsPayments'] }).injectEndpoints({
     // Dev hot reload can evaluate this module twice; re-injecting the same endpoints is expected there.
     overrideExisting: process.env.NODE_ENV === "development",
     endpoints: (builder) => ({
         // Classroom Fees
         getClassroomsWithFees: builder.query<ClassroomWithFees[], void>({
             query: () => ({ url: '/accounts/classrooms/fees', method: 'GET' }),
+            providesTags: ['AccountsFees'],
         }),
 
         upsertClassroomFees: builder.mutation<ClassroomWithFees, { classroomId: string; tuitionFees: number; lateFees: number; annualCharges: number; annualFeeExpiryDate?: string }>({
@@ -216,6 +219,7 @@ export const accountsApi = baseApi.injectEndpoints({
                 method: 'POST',
                 body,
             }),
+            invalidatesTags: ['AccountsFees'],
         }),
 
         applyClassroomOtherFees: builder.mutation<{
@@ -227,6 +231,7 @@ export const accountsApi = baseApi.injectEndpoints({
                 method: 'POST',
                 body,
             }),
+            invalidatesTags: ['AccountsFees'],
         }),
 
         getLatestPayments: builder.query<Array<{
@@ -235,6 +240,7 @@ export const accountsApi = baseApi.injectEndpoints({
             annualContribution: number; student: { id: string; fullName: string; admissionNumber: string; classroomName: string };
         }>, void>({
             query: () => ({ url: '/accounts/payments/latest', method: 'GET' }),
+            providesTags: ['AccountsPayments'],
         }),
 
         getStudentFees: builder.query<StudentFeeRecord[], { classroomId: string; month?: number; year?: number }>({
@@ -248,6 +254,7 @@ export const accountsApi = baseApi.injectEndpoints({
                     method: 'GET',
                 };
             },
+            providesTags: ['AccountsFees'],
         }),
 
         searchStudentsFees: builder.query<StudentFeeRecord[], {
@@ -267,6 +274,7 @@ export const accountsApi = baseApi.injectEndpoints({
                 const qs = p.toString();
                 return { url: `/accounts/students/search${qs ? `?${qs}` : ''}`, method: 'GET' };
             },
+            providesTags: ['AccountsFees'],
         }),
 
         updateOtherFees: builder.mutation<StudentFeeRecord, {
@@ -283,6 +291,7 @@ export const accountsApi = baseApi.injectEndpoints({
                 method: 'PATCH',
                 body,
             }),
+            invalidatesTags: ['AccountsFees'],
         }),
 
         recordStudentPayment: builder.mutation<StudentFeeRecord, {
@@ -300,6 +309,7 @@ export const accountsApi = baseApi.injectEndpoints({
                 method: 'POST',
                 body,
             }),
+            invalidatesTags: ['AccountsFees', 'AccountsPayments', 'AccountsBalance'],
         }),
 
         // Student Detail
@@ -313,6 +323,7 @@ export const accountsApi = baseApi.injectEndpoints({
                     method: 'GET',
                 };
             },
+            providesTags: ['AccountsFees'],
         }),
 
         updateExamEligibility: builder.mutation<{ id: string; fullName: string; examEligibility: boolean }, { studentId: string; examEligibility: boolean }>({
@@ -321,6 +332,7 @@ export const accountsApi = baseApi.injectEndpoints({
                 method: 'PATCH',
                 body: { examEligibility },
             }),
+            invalidatesTags: ['AccountsFees'],
         }),
 
         updateTransportOpted: builder.mutation<{ id: string; fullName: string; transportOpted: boolean; clearedMonths: number }, { studentId: string; transportOpted: boolean }>({
@@ -329,6 +341,7 @@ export const accountsApi = baseApi.injectEndpoints({
                 method: 'PATCH',
                 body: { transportOpted },
             }),
+            invalidatesTags: ['AccountsFees'],
         }),
 
         upsertStudentMonthlyFee: builder.mutation<unknown, {
@@ -348,11 +361,13 @@ export const accountsApi = baseApi.injectEndpoints({
                 method: 'PATCH',
                 body,
             }),
+            invalidatesTags: ['AccountsFees'],
         }),
 
         // Income
         getIncomes: builder.query<IncomeRecord[], void>({
             query: () => ({ url: '/accounts/incomes', method: 'GET' }),
+            providesTags: ['AccountsIncome'],
         }),
 
         createIncome: builder.mutation<IncomeRecord, {
@@ -366,19 +381,23 @@ export const accountsApi = baseApi.injectEndpoints({
             chequeNumber?: string;
         }>({
             query: (body) => ({ url: '/accounts/incomes', method: 'POST', body }),
+            invalidatesTags: ['AccountsIncome', 'AccountsBalance'],
         }),
 
         updateIncome: builder.mutation<IncomeRecord, { id: string; body: Partial<Omit<IncomeRecord, 'id' | 'createdAt'>> }>({
             query: ({ id, body }) => ({ url: `/accounts/incomes/${id}`, method: 'PATCH', body }),
+            invalidatesTags: ['AccountsIncome', 'AccountsBalance'],
         }),
 
         deleteIncome: builder.mutation<void, string>({
             query: (id) => ({ url: `/accounts/incomes/${id}`, method: 'DELETE' }),
+            invalidatesTags: ['AccountsIncome', 'AccountsBalance'],
         }),
 
         // Expenses
         getExpenses: builder.query<ExpenseRecord[], void>({
             query: () => ({ url: '/accounts/expenses', method: 'GET' }),
+            providesTags: ['AccountsExpense'],
         }),
 
         createExpense: builder.mutation<ExpenseRecord, {
@@ -393,14 +412,17 @@ export const accountsApi = baseApi.injectEndpoints({
             chequeNumber?: string;
         }>({
             query: (body) => ({ url: '/accounts/expenses', method: 'POST', body }),
+            invalidatesTags: ['AccountsExpense', 'AccountsBalance'],
         }),
 
         updateExpense: builder.mutation<ExpenseRecord, { id: string; body: Partial<Omit<ExpenseRecord, 'id' | 'createdAt'>> }>({
             query: ({ id, body }) => ({ url: `/accounts/expenses/${id}`, method: 'PATCH', body }),
+            invalidatesTags: ['AccountsExpense', 'AccountsBalance'],
         }),
 
         deleteExpense: builder.mutation<void, string>({
             query: (id) => ({ url: `/accounts/expenses/${id}`, method: 'DELETE' }),
+            invalidatesTags: ['AccountsExpense', 'AccountsBalance'],
         }),
 
         // P&L
@@ -412,6 +434,7 @@ export const accountsApi = baseApi.injectEndpoints({
                 const qs = q.toString();
                 return { url: `/accounts/balance${qs ? `?${qs}` : ''}`, method: 'GET' };
             },
+            providesTags: ['AccountsBalance'],
         }),
     }),
 });
