@@ -1,126 +1,117 @@
 "use client";
-
-import { useId, useState } from "react";
-import { Download, Eye, FileText } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Download, Eye, Loader2, X } from "lucide-react";
 import { useGetAdmitCardsQuery, type StudentAdmitCard } from "@/redux/api/studentApi";
-import { Dialog, DialogHeader } from "@/components/ui/dialog";
-import { EmptyState, PageHeader, Skeleton, focusRing, longDate, primaryBtn, secondaryBtn } from "@/components/student/ui";
+import { longDate } from "@/components/student/helpers";
 
 export default function StudentAdmitCardsPage() {
-    const titleId = useId();
     const { data: cards = [], isLoading, isError, refetch } = useGetAdmitCardsQuery();
     const [preview, setPreview] = useState<StudentAdmitCard | null>(null);
+    // Most recently issued first.
     const sorted = [...cards].sort((a, b) => b.issuedAt.localeCompare(a.issuedAt));
 
     return (
-        <div className="max-w-7xl space-y-6">
-            <PageHeader title="Admit cards" subtitle="Preview and download the admit cards the school has issued to you." />
-
+        <div className="space-y-6">
+            <div>
+                <h1 className="text-3xl font-bold text-slate-800">My Admit Cards</h1>
+                <p className="text-slate-500">Generated admit cards are available here for preview and download.</p>
+            </div>
             {isLoading ? (
-                <div aria-hidden="true" className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
-                    {[0, 1].map((i) => (
-                        <div key={i} className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-                            <Skeleton className="block h-48 w-full rounded-none" />
-                            <div className="space-y-2 p-5">
-                                <Skeleton className="block h-4 w-2/3" />
-                                <Skeleton className="block h-3 w-1/3" />
-                            </div>
-                        </div>
-                    ))}
-                </div>
+                <Loader2 className="animate-spin text-purple-600" aria-label="Loading admit cards" />
             ) : isError ? (
-                <div className="rounded-xl border border-gray-200 bg-white">
-                    <EmptyState
-                        title="Admit cards couldn't be loaded."
-                        hint="It might be a temporary problem — try again in a moment."
-                        action={<button type="button" onClick={() => refetch()} className={secondaryBtn}>Try again</button>}
-                    />
+                <div role="alert" className="rounded-xl border bg-white p-10 text-center text-slate-500">
+                    <p className="text-red-500">Failed to load admit cards. It might be a temporary problem — try again in a moment.</p>
+                    <button
+                        onClick={() => refetch()}
+                        className="min-h-10 mt-4 rounded-lg border-2 border-purple-600 bg-white px-4 py-2 text-sm font-bold text-purple-600 transition-colors hover:bg-purple-50"
+                    >
+                        Try again
+                    </button>
                 </div>
             ) : sorted.length === 0 ? (
-                <div className="rounded-xl border border-gray-200 bg-white">
-                    <EmptyState
-                        icon={<FileText size={28} />}
-                        title="No admit cards yet."
-                        hint="Admit cards are usually issued about a week before an exam. Pending fees can hold one back."
-                    />
+                <div className="rounded-xl border bg-white p-10 text-center text-slate-500">
+                    <p>No admit card has been generated yet.</p>
+                    <p className="mt-1 text-sm">Admit cards are usually issued about a week before an exam. Pending fees can hold one back.</p>
                 </div>
             ) : (
-                <ul className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
+                <div className="grid gap-5 md:grid-cols-2">
                     {sorted.map((card) => (
-                        <li key={card.id} className="flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white">
-                            {card.svgUrl ? (
-                                <button
-                                    type="button"
-                                    onClick={() => setPreview(card)}
-                                    aria-label={`Preview the admit card for ${card.examName}`}
-                                    className={`group relative block h-48 overflow-hidden border-b border-gray-200 bg-gray-50 ${focusRing} focus-visible:ring-inset`}
-                                >
-                                    {/* The object is decorative here; the button opens a full-size preview. */}
-                                    <object data={card.svgUrl} type="image/svg+xml" aria-hidden="true" tabIndex={-1} className="pointer-events-none h-full w-full">
-                                        Admit card preview
-                                    </object>
-                                    <span className="absolute inset-0 flex items-center justify-center bg-slate-900/0 text-sm font-medium text-white opacity-0 group-hover:bg-slate-900/40 group-hover:opacity-100 group-focus-visible:bg-slate-900/40 group-focus-visible:opacity-100 motion-safe:transition">
-                                        <Eye size={18} aria-hidden="true" className="mr-2" />
-                                        Preview
-                                    </span>
-                                </button>
-                            ) : (
-                                <div className="flex h-48 items-center justify-center border-b border-gray-200 bg-gray-50 text-gray-300">
-                                    <FileText size={36} aria-hidden="true" />
-                                </div>
+                        <article key={card.id} className="overflow-hidden rounded-xl border bg-white shadow-sm">
+                            {card.svgUrl && (
+                                <object data={card.svgUrl} type="image/svg+xml" className="h-72 w-full bg-slate-100">
+                                    Admit card preview
+                                </object>
                             )}
-                            <div className="flex flex-1 flex-col p-5">
-                                <h2 className="font-semibold text-gray-900">{card.examName}</h2>
-                                <dl className="mt-1 space-y-0.5 text-sm text-gray-500">
-                                    {card.examDate && (
-                                        <div className="flex gap-1">
-                                            <dt>Exam starts</dt>
-                                            <dd className="tabular-nums text-gray-700">{longDate(card.examDate)}</dd>
-                                        </div>
-                                    )}
-                                    <div className="flex gap-1">
-                                        <dt>Issued</dt>
-                                        <dd className="tabular-nums text-gray-700">{longDate(card.issuedAt)}</dd>
-                                    </div>
-                                </dl>
-                                <div className="mt-auto flex flex-wrap gap-3 pt-4">
-                                    <a href={card.fileUrl} target="_blank" rel="noopener noreferrer" className={primaryBtn}>
-                                        <Download size={16} aria-hidden="true" />
+                            <div className="p-5">
+                                <h2 className="font-bold text-slate-800">{card.examName}</h2>
+                                {card.examDate && <p className="mt-1 text-sm text-slate-500">Exam starts {longDate(card.examDate)}</p>}
+                                <p className="mt-1 text-sm text-slate-500">Issued {new Date(card.issuedAt).toLocaleDateString("en-IN")}</p>
+                                <div className="mt-4 flex flex-wrap gap-3">
+                                    <a
+                                        href={card.fileUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-purple-600 px-4 py-2 text-sm font-semibold text-white hover:bg-purple-700"
+                                    >
+                                        <Download size={16} />
                                         Download PDF
                                     </a>
                                     {card.svgUrl && (
-                                        <button type="button" onClick={() => setPreview(card)} className={`${secondaryBtn} h-10`}>
-                                            <Eye size={16} aria-hidden="true" />
+                                        <button
+                                            type="button"
+                                            onClick={() => setPreview(card)}
+                                            className="inline-flex min-h-10 items-center gap-2 rounded-lg border-2 border-purple-600 bg-white px-4 py-2 text-sm font-bold text-purple-600 transition-colors hover:bg-purple-50"
+                                        >
+                                            <Eye size={16} />
                                             Preview
+                                            <span className="sr-only"> {card.examName} admit card</span>
                                         </button>
                                     )}
                                 </div>
                             </div>
-                        </li>
+                        </article>
                     ))}
-                </ul>
+                </div>
             )}
 
-            <Dialog open={!!preview} onClose={() => setPreview(null)} labelledBy={titleId} className="sm:max-w-3xl">
-                {preview && (
-                    <>
-                        <DialogHeader accent="sky" id={titleId} title={preview.examName} subtitle={`Issued ${longDate(preview.issuedAt)}`} onClose={() => setPreview(null)} />
-                        <div className="min-h-0 flex-1 overflow-auto bg-gray-50 p-4">
-                            {preview.svgUrl && (
-                                <object data={preview.svgUrl} type="image/svg+xml" aria-label={`Admit card for ${preview.examName}`} className="mx-auto block aspect-[1/1.414] w-full max-w-2xl rounded-lg bg-white ring-1 ring-gray-200">
-                                    Admit card preview
-                                </object>
-                            )}
-                        </div>
-                        <div className="flex justify-end border-t border-gray-200 bg-white px-4 py-4 sm:px-6">
-                            <a href={preview.fileUrl} target="_blank" rel="noopener noreferrer" className={primaryBtn}>
-                                <Download size={16} aria-hidden="true" />
-                                Download PDF
-                            </a>
-                        </div>
-                    </>
-                )}
-            </Dialog>
+            {preview && <PreviewModal card={preview} onClose={() => setPreview(null)} />}
+        </div>
+    );
+}
+
+function PreviewModal({ card, onClose }: { card: StudentAdmitCard; onClose: () => void }) {
+    const onCloseRef = useRef(onClose);
+    useEffect(() => { onCloseRef.current = onClose; });
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onCloseRef.current(); };
+        document.addEventListener("keydown", onKey);
+        return () => document.removeEventListener("keydown", onKey);
+    }, []);
+
+    return (
+        <div role="dialog" aria-modal="true" aria-label={`Admit card for ${card.examName}`} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm" onMouseDown={onClose}>
+            <div className="flex max-h-[90dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl" onMouseDown={(event) => event.stopPropagation()}>
+                <div className="flex shrink-0 items-start justify-between gap-4 border-b p-5">
+                    <div className="min-w-0">
+                        <h2 className="truncate text-lg font-bold text-slate-900">{card.examName}</h2>
+                        <p className="text-sm text-slate-500">Issued {longDate(card.issuedAt)}</p>
+                    </div>
+                    <button onClick={onClose} aria-label="Close admit card preview" className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"><X size={20} /></button>
+                </div>
+                <div className="min-h-0 flex-1 overflow-auto bg-slate-100 p-4">
+                    {card.svgUrl && (
+                        <object data={card.svgUrl} type="image/svg+xml" aria-label={`Admit card for ${card.examName}`} className="mx-auto block aspect-[1/1.414] w-full max-w-2xl rounded-lg bg-white shadow">
+                            Admit card preview
+                        </object>
+                    )}
+                </div>
+                <div className="flex shrink-0 justify-end border-t p-4">
+                    <a href={card.fileUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-purple-600 px-4 py-2 text-sm font-semibold text-white hover:bg-purple-700">
+                        <Download size={16} />
+                        Download PDF
+                    </a>
+                </div>
+            </div>
         </div>
     );
 }

@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import toast from "react-hot-toast";
-import { CheckCircle2, Clock, Download, FileImage, Loader2 } from "lucide-react";
+import Link from "next/link";
+import { CalendarClock, CheckCircle2, Clock, Download, FileImage, FileText, History, Loader2 } from "lucide-react";
 import {
     type ReportCardExamStatus,
     type StudentReportCard,
@@ -10,31 +11,37 @@ import {
     useGetReportCardForQuery,
     useGetReportCardQuery,
     useListReportCardsQuery,
+    useGetExamsQuery,
+    useGetProfileQuery,
+    type StudentExam,
 } from "@/redux/api/studentApi";
+import { daysFromToday, paginate, relativeDay } from "@/components/student/helpers";
+import Pagination from "@/components/student/Pagination";
 import { apiErrorMessage } from "@/lib/apiError";
-import { heroGradient } from "@/components/student/brand";
-import { EmptyState, PageHeader, Panel, Skeleton, longDate, primaryBtn, secondaryBtn } from "@/components/student/ui";
 
 const EXAMS = [
-    { key: "HALF_YEARLY", label: "Half-yearly exam" },
-    { key: "FINAL", label: "Final exam" },
+    { key: "HALF_YEARLY", label: "Half Yearly Exam" },
+    { key: "FINAL", label: "Final Exam" },
 ] as const;
 
 type Exams = StudentReportCard["exams"];
 
 const entryKey = (entry: { session: string; classroomId: string }) => `${entry.session}|${entry.classroomId}`;
 
-/** Release status in words, e.g. "Half-yearly published, final not yet". */
+/** Release status in words, e.g. "Half yearly published, final not yet". */
 function releaseInWords(exams: Exams) {
     const halfYearly = exams.HALF_YEARLY.released;
     const final = exams.FINAL.released;
-    if (halfYearly && final) return "Half-yearly and final published";
-    if (halfYearly) return "Half-yearly published, final not yet";
-    if (final) return "Final published, half-yearly not yet";
+    if (halfYearly && final) return "Half yearly and final published";
+    if (halfYearly) return "Half yearly published, final not yet";
+    if (final) return "Final published, half yearly not yet";
     return "Not published yet";
 }
 
 const safeFilePart = (value: string) => value.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+
+const formatDate = (dateStr: string) =>
+    new Date(dateStr).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 
 export default function StudentResultsPage() {
     // Everything is refetched on every visit, so a result released since the last visit shows up.
@@ -88,156 +95,333 @@ export default function StudentResultsPage() {
     };
 
     const shown = data ?? picked;
-    const subtitle = shown ? `Your report card for the ${shown.session} session, ${shown.classroomName}.` : "Your report card for this school year.";
+    const subtitle = shown ? `${shown.classroomName} · Session ${shown.session}` : "Your report card for the current session";
     // While a card loads, the list already knows its release status.
     const exams = data?.exams ?? picked?.exams;
 
     return (
-        <div className="max-w-7xl space-y-6">
-            <PageHeader title="Results" subtitle={subtitle} />
+        <div className="space-y-6">
+            <div>
+                <h1 className="text-3xl font-bold text-slate-800">My Results</h1>
+                <p className="text-slate-500">{subtitle}</p>
+            </div>
 
-            {entries.length > 1 && <ReportCardPicker entries={entries} selectedKey={picked ? entryKey(picked) : null} onSelect={setPickedKey} />}
+            <UpcomingExams />
+
+            {entries.length > 0 && <ReportCardPicker entries={entries} selectedKey={picked ? entryKey(picked) : null} onSelect={setPickedKey} />}
 
             {isError ? (
-                <section className="rounded-xl border border-gray-200 bg-white">
-                    <EmptyState
-                        title="This report card couldn't be loaded."
-                        hint="It might be a temporary problem — try again in a moment."
-                        action={<button type="button" onClick={() => card.refetch()} className={secondaryBtn}>Try again</button>}
-                    />
-                </section>
+                <div role="alert" className="rounded-xl border bg-white p-10 text-center">
+                    <p className="text-red-500 text-sm">Failed to load this report card. It might be a temporary problem — try again in a moment.</p>
+                    <button
+                        onClick={() => card.refetch()}
+                        className="min-h-10 mt-4 inline-flex items-center space-x-2 bg-white border-2 border-purple-600 text-purple-600 px-4 py-2 rounded-lg hover:bg-purple-50 transition-colors text-sm font-bold"
+                    >
+                        Try again
+                    </button>
+                </div>
             ) : (
                 <>
                     {/* Release status for each exam */}
-                    <section aria-labelledby="results-status" className={`overflow-hidden rounded-xl shadow-sm ${heroGradient}`}>
-                        <h2 id="results-status" className="px-4 pt-5 text-base font-semibold sm:px-6">
-                            {showingCurrent ? "This year's exams" : `Exams in ${picked.session}, ${picked.classroomName}`}
-                        </h2>
-                        <dl className="grid grid-cols-1 gap-6 px-4 pb-6 pt-4 sm:px-6 lg:grid-cols-2">
-                            {EXAMS.map((exam) => (
-                                <ExamStatus key={exam.key} label={exam.label} status={exams?.[exam.key]} loading={!exams} />
-                            ))}
-                        </dl>
-                    </section>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                        {EXAMS.map((exam) => (
+                            <ExamStatusCard key={exam.key} label={exam.label} status={exams?.[exam.key]} loading={!exams} />
+                        ))}
+                    </div>
 
                     {isLoading ? (
-                        <div aria-hidden="true" className="h-96 rounded-xl border border-gray-200 bg-white motion-safe:animate-pulse" />
+                        <div className="flex justify-center rounded-xl border bg-white p-12">
+                            <Loader2 className="animate-spin text-purple-600" aria-label="Loading report card" />
+                        </div>
                     ) : data?.available && data.svg ? (
-                        <Panel
-                            title="Report card"
-                            subtitle={data.issuedOn ? `Last updated ${longDate(data.issuedOn)}` : undefined}
-                            action={
+                        <section className="overflow-hidden rounded-xl border-t-4 border-purple-500 bg-white shadow-lg">
+                            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 p-6">
+                                <div>
+                                    <h2 className="text-xl font-bold text-slate-800">Report Card</h2>
+                                    {data.issuedOn && <p className="text-sm text-slate-500">Last updated {formatDate(data.issuedOn)}</p>}
+                                </div>
                                 <div className="flex flex-wrap gap-2">
-                                    <button type="button" onClick={downloadImage} className={secondaryBtn}>
-                                        <FileImage size={16} aria-hidden="true" />
-                                        Download image
+                                    <button
+                                        onClick={downloadPdf}
+                                        disabled={downloading}
+                                        className="inline-flex min-h-10 items-center space-x-2 bg-purple-600 text-white px-4 py-2 rounded-lg hover:bg-purple-700 transition-all shadow-md hover:shadow-lg text-sm font-medium disabled:opacity-60"
+                                    >
+                                        {downloading ? <Loader2 size={16} className="shrink-0 animate-spin" /> : <Download size={16} className="shrink-0" />}
+                                        <span>{downloading ? "Preparing PDF..." : "Download PDF"}</span>
                                     </button>
-                                    <button type="button" onClick={downloadPdf} disabled={downloading} className={primaryBtn}>
-                                        {downloading ? <Loader2 size={16} aria-hidden="true" className="motion-safe:animate-spin" /> : <Download size={16} aria-hidden="true" />}
-                                        {downloading ? "Preparing PDF…" : "Download PDF"}
+                                    <button
+                                        onClick={downloadImage}
+                                        className="inline-flex min-h-10 items-center space-x-2 bg-white border-2 border-purple-600 text-purple-600 px-4 py-2 rounded-lg hover:bg-purple-50 transition-colors text-sm font-bold"
+                                    >
+                                        <FileImage size={16} className="shrink-0" />
+                                        <span>Download Image</span>
                                     </button>
                                 </div>
-                            }
-                        >
-                            <div className="mt-4 overflow-x-auto border-t border-gray-200 bg-gray-50 p-3 sm:p-5">
+                            </div>
+                            <div className="overflow-x-auto bg-slate-100 p-3 sm:p-5">
                                 <div
                                     role="img"
                                     aria-label={`Report card for ${data.studentName}, ${data.classroomName}, ${data.session}`}
-                                    className="mx-auto min-w-[640px] max-w-5xl bg-white shadow-sm ring-1 ring-gray-200 [&>svg]:block [&>svg]:h-auto [&>svg]:w-full"
+                                    className="mx-auto min-w-[640px] max-w-5xl bg-white shadow-md [&>svg]:block [&>svg]:h-auto [&>svg]:w-full"
                                     dangerouslySetInnerHTML={{ __html: data.svg }}
                                 />
                             </div>
-                        </Panel>
-                    ) : (
-                        <section className="rounded-xl border border-gray-200 bg-white">
-                            <EmptyState
-                                icon={<Clock size={32} />}
-                                title={showingCurrent ? "No result has been published yet." : `No result was published for ${picked.classroomName} in ${picked.session}.`}
-                                hint="A report card appears once teachers have entered marks for every subject of an exam."
-                            />
                         </section>
+                    ) : (
+                        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center">
+                            <Clock size={40} className="mx-auto mb-3 text-slate-300" />
+                            <p className="font-semibold text-slate-700">
+                                {showingCurrent ? "No result has been published yet" : `No result was published for ${picked.classroomName} in ${picked.session}`}
+                            </p>
+                            <p className="mt-1 text-sm text-slate-500">A report card appears once your teachers have entered marks for every subject of an exam.</p>
+                        </div>
                     )}
                 </>
             )}
+
+            <PublishedExamResults />
+            <MarksByClass />
         </div>
     );
 }
 
-/**
- * Session-and-class picker. Native radios give arrow-key movement for free.
- * A sideways-scrolling row on phones, a grid from `sm` up.
- */
+/** Every report card the student has, across classes and sessions. Picking one shows it below. */
 function ReportCardPicker({ entries, selectedKey, onSelect }: { entries: StudentReportCardEntry[]; selectedKey: string | null; onSelect: (key: string) => void }) {
     return (
-        <section aria-labelledby="report-card-picker" className="rounded-xl border border-gray-200 bg-white">
-            <div className="px-4 pt-5 sm:px-6">
-                <h2 id="report-card-picker" className="text-base font-semibold text-gray-900">Your report cards</h2>
-                <p className="text-sm text-gray-500">Report cards from earlier classes and sessions stay here.</p>
-            </div>
-            <fieldset className="px-4 pb-5 pt-4 sm:px-6">
-                <legend className="sr-only">Choose a report card</legend>
-                <div className="-mx-1 flex snap-x gap-3 overflow-x-auto px-1 py-1 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 lg:grid-cols-3">
-                    {entries.map((entry) => {
-                        const key = entryKey(entry);
-                        const checked = key === selectedKey;
-                        const anyReleased = entry.exams.HALF_YEARLY.released || entry.exams.FINAL.released;
-                        return (
-                            <label
-                                key={key}
-                                className={`relative flex w-64 shrink-0 snap-start cursor-pointer flex-col rounded-lg border px-4 py-3 motion-safe:transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-sky-500 has-[:focus-visible]:ring-offset-1 sm:w-auto ${
-                                    checked ? "border-sky-600 bg-sky-50" : "border-gray-200 hover:border-gray-300 hover:bg-gray-50"
-                                }`}
-                            >
-                                <input type="radio" name="report-card" value={key} checked={checked} onChange={() => onSelect(key)} className="sr-only" />
-                                <span className="flex items-center gap-2">
-                                    <span
-                                        aria-hidden="true"
-                                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${checked ? "border-sky-600" : "border-gray-300 bg-white"}`}
-                                    >
-                                        {checked && <span className="h-2 w-2 rounded-full bg-sky-600" />}
-                                    </span>
-                                    <span className="text-sm font-semibold tabular-nums text-gray-900">{entry.session}</span>
-                                    {entry.isCurrent && <span className="ml-auto rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-800">Current</span>}
-                                </span>
-                                <span className="mt-1 truncate pl-6 text-sm text-gray-700">{entry.classroomName}</span>
-                                <span className="mt-2 flex items-center gap-1.5 pl-6 text-xs text-gray-600">
-                                    {anyReleased ? (
-                                        <CheckCircle2 size={14} aria-hidden="true" className="shrink-0 text-emerald-600" />
-                                    ) : (
-                                        <Clock size={14} aria-hidden="true" className="shrink-0 text-gray-400" />
-                                    )}
-                                    {releaseInWords(entry.exams)}
-                                </span>
-                            </label>
-                        );
-                    })}
+        <section aria-labelledby="report-cards-heading" className="rounded-xl border-t-4 border-purple-500 bg-white shadow-md">
+            <div className="flex items-center space-x-3 border-b border-gray-100 p-6">
+                <div className="bg-purple-50 p-2 rounded-lg text-purple-600">
+                    <History size={22} />
                 </div>
-            </fieldset>
+                <div>
+                    <h2 id="report-cards-heading" className="text-xl font-bold text-slate-800">Your Report Cards</h2>
+                    <p className="text-sm text-slate-500">Every class and session you have results in. Choose one to view it.</p>
+                </div>
+            </div>
+            <ul className="divide-y divide-gray-100">
+                {entries.map((entry) => {
+                    const key = entryKey(entry);
+                    const active = key === selectedKey;
+                    const anyReleased = entry.exams.HALF_YEARLY.released || entry.exams.FINAL.released;
+                    return (
+                        <li key={key}>
+                            <button
+                                type="button"
+                                onClick={() => onSelect(key)}
+                                aria-pressed={active}
+                                className={`flex min-h-14 w-full flex-wrap items-center justify-between gap-x-4 gap-y-1 px-6 py-3 text-left transition-colors ${active ? "bg-purple-50" : "hover:bg-slate-50"}`}
+                            >
+                                <span className="min-w-0">
+                                    <span className="flex flex-wrap items-center gap-2">
+                                        <span className={`font-semibold ${active ? "text-purple-800" : "text-slate-800"}`}>{entry.session} · {entry.classroomName}</span>
+                                        {entry.isCurrent && <span className="rounded-full bg-purple-100 px-2 py-0.5 text-xs font-semibold text-purple-700">Current</span>}
+                                    </span>
+                                    <span className="mt-0.5 flex items-center gap-1.5 text-sm text-slate-500">
+                                        {anyReleased ? <CheckCircle2 size={14} className="shrink-0 text-emerald-600" /> : <Clock size={14} className="shrink-0 text-slate-400" />}
+                                        {releaseInWords(entry.exams)}
+                                    </span>
+                                </span>
+                                <span className={`text-sm font-semibold ${active ? "text-purple-700" : "text-slate-500"}`}>{active ? "Showing" : "View"}</span>
+                            </button>
+                        </li>
+                    );
+                })}
+            </ul>
         </section>
     );
 }
 
-/** One exam's release status on the gradient band: published, or how many subjects are ready. */
-function ExamStatus({ label, status, loading }: { label: string; status?: ReportCardExamStatus; loading: boolean }) {
+const formatExamDate = (dateStr: string) => new Date(dateStr).toLocaleDateString("en-IN", { day: "2-digit", month: "long", year: "numeric" });
+
+/** Upcoming exams with eligibility and admit cards. Shown only when something is scheduled. */
+function UpcomingExams() {
+    const { data: exams = [] } = useGetExamsQuery();
+    const [page, setPage] = useState(1);
+    const upcoming = exams.filter((e) => daysFromToday(e.examDate) >= 0).sort((a, b) => a.examDate.localeCompare(b.examDate));
+    const { pageCount, current, pageRows } = paginate(upcoming, page);
+    if (upcoming.length === 0) return null;
+    const next = upcoming[0];
+    return (
+        <section aria-labelledby="upcoming-heading" className="rounded-xl border-t-4 border-purple-500 bg-white shadow-md">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 p-6">
+                <div className="flex items-center space-x-3">
+                    <div className="bg-purple-50 p-2 rounded-lg text-purple-600">
+                        <CalendarClock size={22} />
+                    </div>
+                    <div>
+                        <h2 id="upcoming-heading" className="text-xl font-bold text-slate-800">Upcoming Exams</h2>
+                        <p className="text-sm text-slate-500">
+                            Next: <span className="font-semibold text-slate-700">{next.name}</span>, {next.subject}, {formatExamDate(next.examDate)} <span className="font-semibold text-purple-700">({relativeDay(next.examDate)})</span>
+                        </p>
+                    </div>
+                </div>
+                <Link href="/student/admit-cards" className="inline-flex min-h-10 items-center text-sm font-medium text-purple-600 hover:text-purple-800">Admit Cards</Link>
+            </div>
+            <ExamList exams={pageRows} mode="upcoming" />
+            <Pagination total={upcoming.length} page={current} pageCount={pageCount} onPage={setPage} accent="purple" />
+        </section>
+    );
+}
+
+/** Per-exam result sheets the school has published, newest first. Shown only when there are any. */
+function PublishedExamResults() {
+    const { data: exams = [] } = useGetExamsQuery();
+    const [page, setPage] = useState(1);
+    const published = exams.filter((e) => e.result).sort((a, b) => b.examDate.localeCompare(a.examDate));
+    const { pageCount, current, pageRows } = paginate(published, page);
+    if (published.length === 0) return null;
+    return (
+        <section aria-labelledby="exam-results-heading" className="rounded-xl border-t-4 border-purple-500 bg-white shadow-md">
+            <div className="flex items-center space-x-3 border-b border-gray-100 p-6">
+                <div className="bg-purple-50 p-2 rounded-lg text-purple-600">
+                    <FileText size={22} />
+                </div>
+                <div>
+                    <h2 id="exam-results-heading" className="text-xl font-bold text-slate-800">Exam Results</h2>
+                    <p className="text-sm text-slate-500">Result sheets published for individual exams</p>
+                </div>
+            </div>
+            <ExamList exams={pageRows} mode="results" />
+            <Pagination total={published.length} page={current} pageCount={pageCount} onPage={setPage} accent="purple" />
+        </section>
+    );
+}
+
+function Eligibility({ exam }: { exam: StudentExam }) {
+    return exam.submissionOpen ? (
+        <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 uppercase tracking-wide">Eligible</span>
+    ) : (
+        <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-red-100 text-red-800 uppercase tracking-wide">Ineligible</span>
+    );
+}
+
+function ExamAction({ exam, mode }: { exam: StudentExam; mode: "upcoming" | "results" }) {
+    if (mode === "results" && exam.result) {
+        return (
+            <a href={exam.result.fileUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-10 items-center justify-center space-x-2 bg-white border-2 border-purple-600 text-purple-600 px-4 py-2 rounded-lg hover:bg-purple-50 transition-colors text-sm font-bold">
+                <FileText size={16} />
+                <span>View Result</span>
+            </a>
+        );
+    }
+    if (mode === "upcoming" && exam.admitCard) {
+        return (
+            <a href={exam.admitCard.fileUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-10 items-center justify-center space-x-2 bg-purple-600 text-white px-4 py-2 rounded-lg hover:bg-purple-700 transition-colors text-sm font-medium">
+                <Download size={16} />
+                <span>Admit Card</span>
+            </a>
+        );
+    }
+    return <span className="text-slate-500 text-sm italic">{mode === "upcoming" ? "Admit card not issued" : "Not Published"}</span>;
+}
+
+/** Stacked rows on phones and tablets, a table from lg up (the sidebar takes room from md). */
+function ExamList({ exams, mode }: { exams: StudentExam[]; mode: "upcoming" | "results" }) {
+    return (
+        <>
+            <ul className="divide-y divide-gray-100 lg:hidden">
+                {exams.map((exam) => (
+                    <li key={exam.id} className="space-y-2 px-6 py-4">
+                        <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                                <p className="font-semibold text-slate-800">{exam.name}</p>
+                                <p className="text-sm text-slate-500">{exam.subject}</p>
+                            </div>
+                            {mode === "upcoming" && <Eligibility exam={exam} />}
+                        </div>
+                        <p className="text-sm text-slate-600">{formatExamDate(exam.examDate)}</p>
+                        <div className="[&>a]:w-full"><ExamAction exam={exam} mode={mode} /></div>
+                    </li>
+                ))}
+            </ul>
+            <table className="hidden w-full lg:table">
+                <thead className="bg-slate-50 border-b border-slate-200">
+                    <tr>
+                        <th className="px-6 py-3 text-left text-sm font-bold text-slate-700 uppercase tracking-wider">Exam Name</th>
+                        <th className="px-6 py-3 text-left text-sm font-bold text-slate-700 uppercase tracking-wider">Subject</th>
+                        <th className="px-6 py-3 text-left text-sm font-bold text-slate-700 uppercase tracking-wider">Exam Date</th>
+                        {mode === "upcoming" && <th className="px-6 py-3 text-center text-sm font-bold text-slate-700 uppercase tracking-wider">Eligibility</th>}
+                        <th className="px-6 py-3 text-center text-sm font-bold text-slate-700 uppercase tracking-wider">{mode === "upcoming" ? "Admit Card" : "Result"}</th>
+                    </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                    {exams.map((exam) => (
+                        <tr key={exam.id} className="hover:bg-purple-50/30 transition-colors">
+                            <td className="px-6 py-3 font-semibold text-slate-800">{exam.name}</td>
+                            <td className="px-6 py-3 text-sm text-slate-600">{exam.subject}</td>
+                            <td className="px-6 py-3 text-sm text-slate-600">{formatExamDate(exam.examDate)}</td>
+                            {mode === "upcoming" && <td className="px-6 py-3 text-center"><Eligibility exam={exam} /></td>}
+                            <td className="px-6 py-3 text-center"><ExamAction exam={exam} mode={mode} /></td>
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </>
+    );
+}
+
+/** Marks teachers have entered, for the current and every earlier class. */
+function MarksByClass() {
+    const { data: profile } = useGetProfileQuery();
+    const history = Object.entries(profile?.marksByClass ?? {})
+        .map(([label, marks]) => {
+            const year = Number(label.match(/\((\d{4})\)/)?.[1]) || 0;
+            return { label, session: year ? `${year - 1}-${year}` : null, year, marks };
+        })
+        .filter((h) => h.marks.length > 0)
+        .sort((a, b) => b.year - a.year);
+    if (history.length === 0) return null;
+    return (
+        <section aria-labelledby="marks-heading" className="rounded-xl border-t-4 border-emerald-500 bg-white shadow-md">
+            <div className="flex items-center space-x-3 border-b border-gray-100 p-6">
+                <div className="bg-emerald-50 p-2 rounded-lg text-emerald-600">
+                    <History size={22} />
+                </div>
+                <div>
+                    <h2 id="marks-heading" className="text-xl font-bold text-slate-800">Marks by Class</h2>
+                    <p className="text-sm text-slate-500">Scores your teachers have entered, for this and earlier classes</p>
+                </div>
+            </div>
+            <ul className="divide-y divide-gray-100">
+                {history.map((h) => (
+                    <li key={h.label} className="px-6 py-4">
+                        <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+                            <p className="font-semibold text-slate-800">{h.label}</p>
+                            {h.session && <p className="text-sm text-slate-500">Session {h.session}</p>}
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                            {h.marks.map((m) => (
+                                <span key={m.id} title={`${m.exam.subject.name}, ${m.exam.name}`} className="rounded bg-slate-100 px-2 py-1 text-xs text-slate-700">
+                                    {m.exam.subject.name} ({m.exam.name}): <span className="font-semibold">{m.score}</span>
+                                </span>
+                            ))}
+                        </div>
+                    </li>
+                ))}
+            </ul>
+        </section>
+    );
+}
+
+/** One exam's release status: published, or how many subjects are ready. */
+function ExamStatusCard({ label, status, loading }: { label: string; status?: ReportCardExamStatus; loading: boolean }) {
+    const released = !!status?.released;
     const ready = status && status.totalSubjects > 0 ? Math.round((status.completedSubjects / status.totalSubjects) * 100) : 0;
     return (
-        <div>
-            <dt className="text-sm text-slate-300">{label}</dt>
-            <dd className="mt-1">
+        <div className={`flex items-center gap-4 rounded-xl border-t-4 bg-white p-5 shadow-md ${released ? "border-emerald-500" : "border-slate-300"}`}>
+            <div className={`rounded-full p-2.5 ${released ? "bg-emerald-50 text-emerald-600" : "bg-slate-100 text-slate-500"}`}>
+                {released ? <CheckCircle2 size={22} /> : <Clock size={22} />}
+            </div>
+            <div className="min-w-0 flex-1">
+                <p className="font-bold text-slate-800">{label}</p>
                 {loading || !status ? (
-                    <Skeleton onDark className="h-7 w-40 align-middle" />
-                ) : status.released ? (
-                    <span className="flex items-center gap-2 text-2xl font-semibold tracking-tight text-emerald-300">
-                        <CheckCircle2 size={22} aria-hidden="true" className="shrink-0" />
-                        Published
-                    </span>
+                    <span aria-hidden="true" className="mt-1 block h-4 w-32 rounded bg-slate-100 animate-pulse" />
                 ) : (
                     <>
-                        <span className="flex items-center gap-2 text-2xl font-semibold tracking-tight text-white">
-                            <Clock size={22} aria-hidden="true" className="shrink-0 text-slate-300" />
-                            Not published yet
-                        </span>
-                        {status.totalSubjects > 0 && (
+                        <p className={`text-sm ${released ? "text-emerald-700" : "text-slate-500"}`}>
+                            {released ? "Result published" : "Result not published yet"}
+                        </p>
+                        {!released && status.totalSubjects > 0 && (
                             <>
                                 <span
                                     role="meter"
@@ -245,18 +429,18 @@ function ExamStatus({ label, status, loading }: { label: string; status?: Report
                                     aria-valuemin={0}
                                     aria-valuemax={status.totalSubjects}
                                     aria-valuenow={status.completedSubjects}
-                                    className="mt-3 block h-2 w-full max-w-sm overflow-hidden rounded-full bg-white/10"
+                                    className="mt-2 block h-2 w-full max-w-xs overflow-hidden rounded-full bg-slate-100"
                                 >
-                                    <span className="block h-full rounded-full bg-sky-400" style={{ width: `${ready}%` }} />
+                                    <span className="block h-full rounded-full bg-purple-500" style={{ width: `${ready}%` }} />
                                 </span>
-                                <span className="mt-1.5 block text-sm tabular-nums text-slate-300">
+                                <p className="mt-1 text-xs text-slate-500">
                                     Marks entered for {status.completedSubjects} of {status.totalSubjects} subjects
-                                </span>
+                                </p>
                             </>
                         )}
                     </>
                 )}
-            </dd>
+            </div>
         </div>
     );
 }
