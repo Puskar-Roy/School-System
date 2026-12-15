@@ -17,6 +17,8 @@ import {
     useDeleteClassroomMutation,
     useGetPrincipalProfileQuery,
     useUpdateMarksEntrySettingMutation,
+    useGetPrincipalSchoolSettingsQuery,
+    useUpdatePrincipalSchoolSettingsMutation,
     ClassroomSummary,
     SubjectSummary,
     TeacherSummary,
@@ -24,7 +26,7 @@ import {
 import { Tooltip } from "@/components/ui/tooltip";
 import { apiErrorMessage } from "@/lib/apiError";
 import ModalShell from "@/components/principal/ModalShell";
-import { FilterPills, StatCard } from "@/components/principal/helpers";
+import { FilterPills, StatCard, bySchoolOrder, gradeRank } from "@/components/principal/helpers";
 import { firstNameOf } from "@/lib/names";
 
 // The school's known grades. The create form offers exactly these, so a typo
@@ -51,22 +53,8 @@ function getCapacityColor(current: number, capacity: number) {
     return "bg-green-100 text-green-700 border-green-200";
 }
 
-/** School order for a grade: Nursery, LKG/KG, UKG, then 1 to 12. Unknown grades go last. */
-function gradeRank(grade: string) {
-    const g = grade.trim().toUpperCase().replace(/^(GRADE|CLASS)\s*/, "");
-    const named: Record<string, number> = { NURSERY: -3, LKG: -2, KG: -2, UKG: -1 };
-    if (g in named) return named[g];
-    const n = Number.parseInt(g, 10);
-    return Number.isFinite(n) ? n : 99;
-}
 const gradeKey = (grade: string) => grade.trim().toUpperCase().replace(/^(GRADE|CLASS)\s*/, "").replace(/^KG$/, "LKG");
 const gradeTitle = (grade: string) => (/^\d+$/.test(grade.trim()) ? `Class ${grade.trim()}` : grade.trim());
-
-/** One order across every classroom: grade (Nursery … 12), then section, then name. */
-const bySchoolOrder = (a: ClassroomSummary, b: ClassroomSummary) =>
-    gradeRank(a.grade) - gradeRank(b.grade) ||
-    a.section.localeCompare(b.section, "en-IN", { numeric: true, sensitivity: "base" }) ||
-    a.name.localeCompare(b.name, "en-IN", { numeric: true });
 
 /** Primary covers pre-primary to Class 5; the API still stores a class type, so it follows the grade. */
 const classTypeFor = (grade: string): "PRIMARY" | "SECONDARY" => (gradeRank(grade) <= 5 ? "PRIMARY" : "SECONDARY");
@@ -217,6 +205,8 @@ export default function PrincipalHomePage() {
 
             <section className="rounded-2xl border border-indigo-100 bg-indigo-50/70 p-5"><h2 className="font-bold text-slate-900">Exam marks entry permissions</h2><p className="mt-1 text-sm text-slate-600">Choose which examination teachers are allowed to enter marks for.</p><div className="mt-4 grid gap-3 sm:grid-cols-2">{MARKS_EXAMS.map((exam) => { const enabled = Boolean(principalProfile?.[exam.key]); return <div key={exam.examType} className="flex items-center justify-between gap-3 rounded-xl bg-white p-4 ring-1 ring-indigo-100"><span className="font-semibold text-slate-800">{exam.label}</span><button type="button" role="switch" aria-checked={enabled} disabled={loadingProfile || updatingMarksSetting} onClick={() => handleToggleMarksEntry(exam, !enabled)} className={`relative h-8 w-14 shrink-0 rounded-full transition ${enabled ? 'bg-indigo-600' : 'bg-slate-300'} disabled:opacity-50`} aria-label={`Toggle ${exam.label}`}><span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition ${enabled ? 'left-7' : 'left-1'}`} /></button></div> })}</div>
             </section>
+
+            <AttendanceWindowSetting />
 
             {/* ─── School at a glance ─────────────────────────────────────────── */}
             <section aria-label="School at a glance" className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-6">
@@ -382,6 +372,50 @@ export default function PrincipalHomePage() {
             {classroomToDelete && <ModalShell role="alertdialog" label="Delete classroom" onClose={() => setClassroomToDelete(null)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"><div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"><div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-red-100"><Trash2 className="text-red-600" /></div><h3 className="text-center text-xl font-bold text-slate-900">Delete classroom?</h3><p className="mt-2 text-center text-slate-600">Are you sure you want to delete <strong>{classroomToDelete.name}</strong>? Its subjects and exam schedules are removed too. This action cannot be undone.</p>{enrolledIn(classroomToDelete) > 0 && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-center text-sm text-amber-800">{enrolledIn(classroomToDelete)} {enrolledIn(classroomToDelete) === 1 ? "student is" : "students are"} still in this class. Promote or move them first.</p>}<div className="mt-6 flex gap-3"><button onClick={() => setClassroomToDelete(null)} className="flex-1 rounded-lg bg-slate-100 py-2.5 font-semibold text-slate-700 hover:bg-slate-200">Cancel</button><button onClick={confirmDeleteClassroom} disabled={saving} className="flex-1 rounded-lg bg-red-600 py-2.5 font-semibold text-white hover:bg-red-700 disabled:opacity-50">{saving ? 'Deleting...' : 'Yes, delete'}</button></div></div></ModalShell>}
 
         </div>
+    );
+}
+
+// ─── How long a class teacher can correct a saved register ─────────────────
+
+const WINDOW_CHOICES = [0.5, 1, 2, 4, 8, 24];
+const windowLabel = (h: number) => (h < 1 ? `${Math.round(h * 60)} minutes` : `${h} ${h === 1 ? "hour" : "hours"}`);
+
+function AttendanceWindowSetting() {
+    const { data, isError, refetch } = useGetPrincipalSchoolSettingsQuery();
+    const [updateSettings, { isLoading: saving }] = useUpdatePrincipalSchoolSettingsMutation();
+    const hours = data?.attendanceEditWindowHours;
+    const choices = hours === undefined || WINDOW_CHOICES.includes(hours) ? WINDOW_CHOICES : [...WINDOW_CHOICES, hours].sort((a, b) => a - b);
+
+    const change = async (value: number) => {
+        try {
+            await updateSettings({ attendanceEditWindowHours: value }).unwrap();
+            toast.success(`Class teachers can now correct attendance for ${windowLabel(value)} after marking it.`);
+        } catch (err) {
+            toast.error(apiErrorMessage(err, "The time limit wasn't changed. Check your connection and try again."));
+        }
+    };
+
+    return (
+        <section className="flex flex-col gap-4 rounded-2xl border border-indigo-100 bg-indigo-50/70 p-5 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+                <h2 className="font-bold text-slate-900">Attendance corrections</h2>
+                <p className="mt-1 text-sm text-slate-600">How long a class teacher can change a register after marking it.</p>
+            </div>
+            {isError ? (
+                <p className="text-sm text-slate-600">This setting didn&apos;t load. <button onClick={() => refetch()} className="min-h-10 font-semibold text-indigo-700 hover:underline">Try again</button></p>
+            ) : (
+                <select
+                    aria-label="Time allowed for attendance corrections"
+                    value={hours ?? ""}
+                    disabled={hours === undefined || saving}
+                    onChange={(e) => change(Number(e.target.value))}
+                    className="min-h-10 w-full rounded-lg border border-indigo-100 bg-white px-3 text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-400 disabled:opacity-60 sm:w-40"
+                >
+                    {hours === undefined && <option value="">Loading…</option>}
+                    {choices.map((h) => <option key={h} value={h}>{windowLabel(h)}</option>)}
+                </select>
+            )}
+        </section>
     );
 }
 

@@ -1,14 +1,15 @@
 "use client";
 
 import { use, useMemo, useState } from "react";
-import { Calendar, Users, CheckCircle, X, Loader2, Download, ChevronLeft, ChevronRight } from "lucide-react";
+import { Calendar, Users, CheckCircle, X, Loader2, Download, ChevronLeft, ChevronRight, Pencil } from "lucide-react";
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
-import { useGetAttendanceHistoryQuery, useGetAttendanceByDateQuery, useGetClassDetailsQuery, useGetTeacherClassesQuery } from "@/redux/api/teacherApi";
+import { useGetAttendanceHistoryQuery, useGetAttendanceByDateQuery, useGetClassDetailsQuery, useGetTeacherClassesQuery, type AttendanceByDateResponse } from "@/redux/api/teacherApi";
 import { todayLocal } from "@/lib/dates";
 import { byRoll, rollOf } from "@/lib/roll";
 import { isSunday, paginate, parseDay } from "@/components/teacher/helpers";
 import { OldPager, OldPills } from "@/components/teacher/OldControls";
+import EditRegisterDialog from "@/components/teacher/EditRegisterDialog";
 
 type DayFilter = "ALL" | "MARKED" | "UNMARKED";
 type RegisterFilter = "ALL" | "PRESENT" | "ABSENT";
@@ -47,6 +48,7 @@ export default function AttendanceHistoryPage({ params }: { params: Promise<{ id
     const [selectedMonth, setSelectedMonth] = useState(now.getMonth() + 1);
     const [selectedYear, setSelectedYear] = useState(now.getFullYear());
     const [viewDate, setViewDate] = useState<string | null>(null);
+    const [editing, setEditing] = useState<AttendanceByDateResponse | null>(null);
     const [filter, setFilter] = useState<DayFilter>("ALL");
     const [page, setPage] = useState(1);
     const [dayFilter, setDayFilter] = useState<RegisterFilter>("ALL");
@@ -55,6 +57,7 @@ export default function AttendanceHistoryPage({ params }: { params: Promise<{ id
 
     const { data: myClasses = [] } = useGetTeacherClassesQuery();
     const { data: details } = useGetClassDetailsQuery(classroomId);
+    const isClassTeacher = myClasses.some((c) => c.id === classroomId && c.isClassTeacher);
     const className = myClasses.find((c) => c.id === classroomId)?.name ?? details?.className ?? "Classroom";
 
     const { data: history, isLoading, isError, refetch } = useGetAttendanceHistoryQuery(
@@ -63,7 +66,7 @@ export default function AttendanceHistoryPage({ params }: { params: Promise<{ id
 
     const dayQ = useGetAttendanceByDateQuery(
         { classroomId, date: viewDate ?? '' },
-        { skip: !viewDate },
+        { skip: !viewDate, refetchOnMountOrArgChange: true },
     );
     // currentData, not data: opening another day must not show the previous day's register while it loads.
     const dateDetails = dayQ.currentData;
@@ -382,6 +385,8 @@ export default function AttendanceHistoryPage({ params }: { params: Promise<{ id
                 </div>
             )}
 
+            {editing && <EditRegisterDialog classroomId={classroomId} dateLabel={formatDate(editing.date)} register={editing} onClose={() => setEditing(null)} />}
+
             {/* View Details Modal */}
             {viewDate && (
                 <div role="dialog" aria-modal="true" aria-label={`Attendance on ${formatDate(viewDate)}`} className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
@@ -458,7 +463,16 @@ export default function AttendanceHistoryPage({ params }: { params: Promise<{ id
                             </>
                         )}
 
-                        <div className="shrink-0 p-4 sm:p-6 border-t border-gray-100 flex justify-end">
+                        <div className="shrink-0 p-4 sm:p-6 border-t border-gray-100 flex justify-end gap-3">
+                            {isClassTeacher && dateDetails?.editable && (
+                                <button
+                                    onClick={() => { setEditing(dateDetails); setViewDate(null); }}
+                                    className="inline-flex min-h-10 items-center gap-2 px-5 py-2 bg-emerald-600 text-white rounded-lg font-semibold hover:bg-emerald-700 transition-colors"
+                                >
+                                    <Pencil size={16} />
+                                    Edit
+                                </button>
+                            )}
                             <button
                                 onClick={() => setViewDate(null)}
                                 className="min-h-10 px-6 py-2 bg-gray-200 text-gray-700 rounded-lg font-semibold hover:bg-gray-300 transition-colors"

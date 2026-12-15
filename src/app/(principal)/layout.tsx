@@ -5,7 +5,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { useDispatch } from "react-redux";
-import { Home, User, FileText, Bell, LogOut, ChevronLeft, ChevronRight, Loader2, MessageSquare, Users } from "lucide-react";
+import { Home, User, FileText, Bell, LogOut, ChevronLeft, ChevronRight, Loader2, MessageSquare, Users, ClipboardCheck } from "lucide-react";
 import { logout } from "@/redux/slices/authSlice";
 import { useGetPrincipalProfileQuery } from "@/redux/api/principalApi";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -116,6 +116,7 @@ function PrincipalLayoutContent({
                     <NavLink href="/principal" icon={<Home size={20} />} label="Home" isCollapsed={isCollapsed} />
                     <NavLink href="/principal/teachers" icon={<Users size={20} />} label="Teachers" isCollapsed={isCollapsed} />
                     <NavLink href="/principal/admit-card" icon={<FileText size={20} />} label="Create Admit Card" isCollapsed={isCollapsed} />
+                    <NavLink href="/principal/results" icon={<ClipboardCheck size={20} />} label="Results" isCollapsed={isCollapsed} />
                     <NavLink href="/principal/messages" icon={<MessageSquare size={20} />} label="Messages" isCollapsed={isCollapsed} />
                     <NavLink href="/principal/noticeboard" icon={<Bell size={20} />} label="Notice Board" isCollapsed={isCollapsed} />
                     <NavLink href="/principal/profile" icon={<User size={20} />} label="Profile" isCollapsed={isCollapsed} />
@@ -158,7 +159,7 @@ function PrincipalLayoutContent({
             {/* Main Content */}
             <main className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 lg:p-10">
                 <RetiredRouteNotice />
-                <div className="md:hidden">{showMobileMenu ? <MobileRoleNavigation title="Principal Portal" subtitle="Choose an area to continue" items={[{href:'/principal?view=home',label:'Home',icon:Home},{href:'/principal/teachers',label:'Teachers',icon:Users},{href:'/principal/admit-card',label:'Admit Cards',icon:FileText},{href:'/principal/messages',label:'Messages',icon:MessageSquare},{href:'/principal/noticeboard',label:'Notice Board',icon:Bell},{href:'/principal/profile',label:'Profile',icon:User}]} /> : <MobileBackToMenu href="/principal" />}</div><div className={showMobileMenu ? 'hidden md:block' : ''}>{children}</div>
+                <div className="md:hidden">{showMobileMenu ? <MobileRoleNavigation title="Principal Portal" subtitle="Choose an area to continue" items={[{href:'/principal?view=home',label:'Home',icon:Home},{href:'/principal/teachers',label:'Teachers',icon:Users},{href:'/principal/admit-card',label:'Admit Cards',icon:FileText},{href:'/principal/results',label:'Results',icon:ClipboardCheck},{href:'/principal/messages',label:'Messages',icon:MessageSquare},{href:'/principal/noticeboard',label:'Notice Board',icon:Bell},{href:'/principal/profile',label:'Profile',icon:User}]} /> : <MobileBackToMenu href="/principal" />}</div><div className={showMobileMenu ? 'hidden md:block' : ''}>{children}</div>
             </main>
         </div>
     );

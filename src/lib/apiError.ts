@@ -11,6 +11,8 @@ export function apiErrorMessage(err: unknown, fallback: string): string {
         : typeof message === "string" && message.trim()
             ? message
             : "";
+    // The server limits how often some actions can run; its own text is "ThrottlerException: Too Many Requests".
+    if (e?.status === 429) return "That's too many requests in a short time. Wait a minute and try again.";
     // Nest's default 500 body says "Internal server error" — not worth showing.
     if (serverMsg && serverMsg !== "Internal server error") return serverMsg;
     if (typeof e?.status === "number" && e.status >= 500) return "Something went wrong on our side. Try again in a moment.";

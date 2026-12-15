@@ -4,10 +4,11 @@ import { X, User, BookOpen, DollarSign, CheckCircle, XCircle, AlertCircle, Loade
 import { useState, type ReactNode } from "react";
 import toast from 'react-hot-toast';
 import { useGetStudentDetailQuery, useUpdateExamEligibilityMutation, type StudentDetailResponse } from "@/redux/api/accountsApi";
-import { useUpdateStudentAcademicMutation, useUpdateStudentPersonalMutation } from "@/redux/api/principalApi";
+import { useUpdateStudentAcademicMutation, useUpdateStudentPersonalMutation, useUploadStudentPhotoMutation } from "@/redux/api/principalApi";
 import { apiErrorMessage } from "@/lib/apiError";
 import { emailIssue, phoneIssue } from "@/lib/validation";
 import ModalShell from "@/components/principal/ModalShell";
+import PhotoUpload from "@/components/PhotoUpload";
 
 export type StudentTab = 'personal' | 'academic' | 'fees';
 
@@ -18,11 +19,14 @@ const panel = "bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[90dvh] ove
 
 export default function StudentDetailModal({
     studentId,
+    photo,
     onClose,
     onStudentUpdate,
     initialTab = 'personal',
 }: {
     studentId: string;
+    /** From the class list: the student-detail response doesn't carry the photo. */
+    photo?: string | null;
     onClose: () => void;
     onStudentUpdate?: () => void;
     initialTab?: StudentTab;
@@ -129,7 +133,7 @@ export default function StudentDetailModal({
                 <div role="tabpanel" className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
                     {activeTab === 'personal' && (editing
                         ? <EditDetails student={student} onCancel={() => setEditing(false)} onSaved={saved} />
-                        : <PersonalTab student={student} onEdit={() => setEditing(true)} />)}
+                        : <PersonalTab student={student} photo={photo} onEdit={() => setEditing(true)} />)}
                     {activeTab === 'academic' && <AcademicTab student={student} onChanged={saved} />}
                     {activeTab === 'fees' && <FeesTab student={student} />}
                 </div>
@@ -177,9 +181,19 @@ function Item({ label, value, wide }: { label: string; value: string | null | un
 
 const sentence = (s: string | null | undefined) => (s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : null);
 
-function PersonalTab({ student, onEdit }: { student: StudentDetailResponse; onEdit: () => void }) {
+function PersonalTab({ student, photo, onEdit }: { student: StudentDetailResponse; photo?: string | null; onEdit: () => void }) {
+    const [uploadPhoto] = useUploadStudentPhotoMutation();
     return (
         <div className="divide-y divide-gray-100">
+            <div className="pb-5">
+                <PhotoUpload
+                    name={student.fullName}
+                    image={photo}
+                    accent="purple"
+                    note="Printed on the student's admit card and report card."
+                    onUpload={async (imageUrl) => (await uploadPhoto({ studentId: student.studentId, classroomId: student.classroom.id, imageUrl }).unwrap()).imageUrl}
+                />
+            </div>
             <Section
                 title="Basic information"
                 action={

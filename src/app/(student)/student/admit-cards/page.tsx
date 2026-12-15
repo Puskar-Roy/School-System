@@ -1,11 +1,14 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { Download, Eye, Loader2, X } from "lucide-react";
-import { useGetAdmitCardsQuery, type StudentAdmitCard } from "@/redux/api/studentApi";
+import { CalendarClock, Download, Eye, Loader2, X } from "lucide-react";
+import { useGetAdmitCardsQuery, useGetUpcomingAdmitCardsQuery, type StudentAdmitCard } from "@/redux/api/studentApi";
+import { dateTimeText } from "@/lib/dates";
 import { longDate } from "@/components/student/helpers";
 
 export default function StudentAdmitCardsPage() {
-    const { data: cards = [], isLoading, isError, refetch } = useGetAdmitCardsQuery();
+    const { data: cards = [], isLoading, isError, refetch } = useGetAdmitCardsQuery(undefined, { refetchOnMountOrArgChange: true });
+    // Cards that are ready but held until a time the school chose.
+    const { data: upcoming = [] } = useGetUpcomingAdmitCardsQuery(undefined, { refetchOnMountOrArgChange: true });
     const [preview, setPreview] = useState<StudentAdmitCard | null>(null);
     // Most recently issued first.
     const sorted = [...cards].sort((a, b) => b.issuedAt.localeCompare(a.issuedAt));
@@ -16,6 +19,20 @@ export default function StudentAdmitCardsPage() {
                 <h1 className="text-3xl font-bold text-slate-800">My Admit Cards</h1>
                 <p className="text-slate-500">Generated admit cards are available here for preview and download.</p>
             </div>
+            {upcoming.length > 0 && (
+                <section aria-label="Admit cards to be released" className="divide-y divide-slate-100 rounded-xl border-t-4 border-purple-500 bg-white shadow-md">
+                    {upcoming.map((card) => (
+                        <div key={card.id} className="flex items-center gap-4 p-5">
+                            <div className="rounded-lg bg-purple-50 p-2 text-purple-600"><CalendarClock size={22} /></div>
+                            <div className="min-w-0">
+                                <h2 className="font-bold text-slate-800">{card.examName}</h2>
+                                <p className="text-sm text-slate-600">Your admit card is ready. It releases on <strong>{dateTimeText(card.releaseAt)}</strong>.</p>
+                                {card.examDate && <p className="text-sm text-slate-500">Exam starts {longDate(card.examDate)}</p>}
+                            </div>
+                        </div>
+                    ))}
+                </section>
+            )}
             {isLoading ? (
                 <Loader2 className="animate-spin text-purple-600" aria-label="Loading admit cards" />
             ) : isError ? (
@@ -28,7 +45,7 @@ export default function StudentAdmitCardsPage() {
                         Try again
                     </button>
                 </div>
-            ) : sorted.length === 0 ? (
+            ) : sorted.length === 0 ? upcoming.length > 0 ? null : (
                 <div className="rounded-xl border bg-white p-10 text-center text-slate-500">
                     <p>No admit card has been generated yet.</p>
                     <p className="mt-1 text-sm">Admit cards are usually issued about a week before an exam. Pending fees can hold one back.</p>

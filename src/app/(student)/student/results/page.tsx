@@ -17,7 +17,9 @@ import {
 } from "@/redux/api/studentApi";
 import { daysFromToday, paginate, relativeDay } from "@/components/student/helpers";
 import Pagination from "@/components/student/Pagination";
+import { publishedMarks } from "@/components/student/publishedMarks";
 import { apiErrorMessage } from "@/lib/apiError";
+import { dateTimeText } from "@/lib/dates";
 
 const EXAMS = [
     { key: "HALF_YEARLY", label: "Half Yearly Exam" },
@@ -35,7 +37,17 @@ function releaseInWords(exams: Exams) {
     if (halfYearly && final) return "Half yearly and final published";
     if (halfYearly) return "Half yearly published, final not yet";
     if (final) return "Final published, half yearly not yet";
+    const next = scheduledExam(exams);
+    if (next) return `${next.label} results on ${dateTimeText(next.at)}`;
     return "Not published yet";
+}
+
+/** The exam whose results come out next, when the principal has set a time. */
+function scheduledExam(exams: Exams | undefined) {
+    return EXAMS.flatMap(({ key, label }) => {
+        const status = exams?.[key];
+        return status?.status === "SCHEDULED" && status.scheduledAt ? [{ label: label.replace(" Exam", ""), at: status.scheduledAt }] : [];
+    }).sort((a, b) => a.at.localeCompare(b.at))[0];
 }
 
 const safeFilePart = (value: string) => value.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -98,6 +110,7 @@ export default function StudentResultsPage() {
     const subtitle = shown ? `${shown.classroomName} · Session ${shown.session}` : "Your report card for the current session";
     // While a card loads, the list already knows its release status.
     const exams = data?.exams ?? picked?.exams;
+    const next = scheduledExam(exams);
 
     return (
         <div className="space-y-6">
@@ -173,7 +186,11 @@ export default function StudentResultsPage() {
                             <p className="font-semibold text-slate-700">
                                 {showingCurrent ? "No result has been published yet" : `No result was published for ${picked.classroomName} in ${picked.session}`}
                             </p>
-                            <p className="mt-1 text-sm text-slate-500">A report card appears once your teachers have entered marks for every subject of an exam.</p>
+                            <p className="mt-1 text-sm text-slate-500">
+                                {next
+                                    ? `Your ${next.label} report card will be here on ${dateTimeText(next.at)}.`
+                                    : "A report card appears once every mark is entered and the principal has published the results."}
+                            </p>
                         </div>
                     )}
                 </>
@@ -312,7 +329,7 @@ function ExamAction({ exam, mode }: { exam: StudentExam; mode: "upcoming" | "res
             </a>
         );
     }
-    return <span className="text-slate-500 text-sm italic">{mode === "upcoming" ? "Admit card not issued" : "Not Published"}</span>;
+    return <span className="text-slate-500 text-sm italic">{mode === "upcoming" ? "Admit card not available yet" : "Not Published"}</span>;
 }
 
 /** Stacked rows on phones and tablets, a table from lg up (the sidebar takes room from md). */
@@ -360,16 +377,11 @@ function ExamList({ exams, mode }: { exams: StudentExam[]; mode: "upcoming" | "r
     );
 }
 
-/** Marks teachers have entered, for the current and every earlier class. */
+/** Marks by class and session, for the current and every earlier class. Unpublished exam marks are left out. */
 function MarksByClass() {
     const { data: profile } = useGetProfileQuery();
-    const history = Object.entries(profile?.marksByClass ?? {})
-        .map(([label, marks]) => {
-            const year = Number(label.match(/\((\d{4})\)/)?.[1]) || 0;
-            return { label, session: year ? `${year - 1}-${year}` : null, year, marks };
-        })
-        .filter((h) => h.marks.length > 0)
-        .sort((a, b) => b.year - a.year);
+    const { data: reportCards } = useListReportCardsQuery();
+    const history = publishedMarks(profile?.marksByClass, reportCards);
     if (history.length === 0) return null;
     return (
         <section aria-labelledby="marks-heading" className="rounded-xl border-t-4 border-emerald-500 bg-white shadow-md">
@@ -379,15 +391,15 @@ function MarksByClass() {
                 </div>
                 <div>
                     <h2 id="marks-heading" className="text-xl font-bold text-slate-800">Marks by Class</h2>
-                    <p className="text-sm text-slate-500">Scores your teachers have entered, for this and earlier classes</p>
+                    <p className="text-sm text-slate-500">Published scores, for this and earlier classes</p>
                 </div>
             </div>
             <ul className="divide-y divide-gray-100">
                 {history.map((h) => (
-                    <li key={h.label} className="px-6 py-4">
+                    <li key={h.key} className="px-6 py-4">
                         <div className="flex flex-wrap items-baseline justify-between gap-x-4">
-                            <p className="font-semibold text-slate-800">{h.label}</p>
-                            {h.session && <p className="text-sm text-slate-500">Session {h.session}</p>}
+                            <p className="font-semibold text-slate-800">{h.className}</p>
+                            <p className="text-sm text-slate-500">Session {h.session}</p>
                         </div>
                         <div className="mt-2 flex flex-wrap gap-2">
                             {h.marks.map((m) => (
@@ -403,14 +415,24 @@ function MarksByClass() {
     );
 }
 
-/** One exam's release status: published, or how many subjects are ready. */
+/** What a student should know about one exam's results. */
+function statusText(status: ReportCardExamStatus) {
+    if (status.released) return "Result published";
+    if (status.status === "SCHEDULED" && status.scheduledAt) return `Releases on ${dateTimeText(status.scheduledAt)}`;
+    if (status.status === "IN_REVIEW") return "The school is reviewing the results";
+    if (status.status === "PUBLISHED") return "Published for your class. Some of your marks are still to be entered.";
+    return "Result not published yet";
+}
+
+/** One exam's release status: published, when it comes out, or how many subjects are ready. */
 function ExamStatusCard({ label, status, loading }: { label: string; status?: ReportCardExamStatus; loading: boolean }) {
     const released = !!status?.released;
+    const scheduled = status?.status === "SCHEDULED";
     const ready = status && status.totalSubjects > 0 ? Math.round((status.completedSubjects / status.totalSubjects) * 100) : 0;
     return (
-        <div className={`flex items-center gap-4 rounded-xl border-t-4 bg-white p-5 shadow-md ${released ? "border-emerald-500" : "border-slate-300"}`}>
-            <div className={`rounded-full p-2.5 ${released ? "bg-emerald-50 text-emerald-600" : "bg-slate-100 text-slate-500"}`}>
-                {released ? <CheckCircle2 size={22} /> : <Clock size={22} />}
+        <div className={`flex items-center gap-4 rounded-xl border-t-4 bg-white p-5 shadow-md ${released ? "border-emerald-500" : scheduled ? "border-purple-500" : "border-slate-300"}`}>
+            <div className={`rounded-full p-2.5 ${released ? "bg-emerald-50 text-emerald-600" : scheduled ? "bg-purple-50 text-purple-600" : "bg-slate-100 text-slate-500"}`}>
+                {released ? <CheckCircle2 size={22} /> : scheduled ? <CalendarClock size={22} /> : <Clock size={22} />}
             </div>
             <div className="min-w-0 flex-1">
                 <p className="font-bold text-slate-800">{label}</p>
@@ -418,10 +440,8 @@ function ExamStatusCard({ label, status, loading }: { label: string; status?: Re
                     <span aria-hidden="true" className="mt-1 block h-4 w-32 rounded bg-slate-100 animate-pulse" />
                 ) : (
                     <>
-                        <p className={`text-sm ${released ? "text-emerald-700" : "text-slate-500"}`}>
-                            {released ? "Result published" : "Result not published yet"}
-                        </p>
-                        {!released && status.totalSubjects > 0 && (
+                        <p className={`text-sm ${released ? "text-emerald-700" : scheduled ? "font-medium text-purple-700" : "text-slate-500"}`}>{statusText(status)}</p>
+                        {!status.complete && status.totalSubjects > 0 && (
                             <>
                                 <span
                                     role="meter"

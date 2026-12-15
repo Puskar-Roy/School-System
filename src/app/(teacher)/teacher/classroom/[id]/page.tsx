@@ -1,7 +1,7 @@
 "use client";
 
 import { use } from "react";
-import { MessageSquare, Calendar, Users, ArrowLeft, BookOpen, FileSpreadsheet, Bell, Paperclip } from "lucide-react";
+import { MessageSquare, Calendar, Users, ArrowLeft, BookOpen, FileSpreadsheet, Bell, Paperclip, Library } from "lucide-react";
 import Link from "next/link";
 import { useGetClassDetailsQuery, useGetTeacherClassesQuery } from "@/redux/api/teacherApi";
 import { useGetAnnouncementsQuery } from "@/redux/api/operationsApi";
@@ -160,7 +160,7 @@ export default function TeacherClassroomPage({ params }: { params: Promise<{ id:
                                     </div>
                                 </div>
                                 <h2 className="text-xl font-bold text-slate-800 mb-2">Attendance</h2>
-                                <p className="text-slate-500 text-sm">{isClassTeacher ? "Today's attendance overview. Mark the register once a day." : "Today's attendance overview."}</p>
+                                <p className="text-slate-500 text-sm">{isClassTeacher ? "Today's attendance overview. Mark the register once a day; you can correct it for a short time after." : "Today's attendance overview."}</p>
                             </div>
                         </div>
                     </div>
@@ -189,6 +189,28 @@ export default function TeacherClassroomPage({ params }: { params: Promise<{ id:
                         </div>
                     </div>
                 </Link>
+
+                {/* Subjects & Teachers Card: the class teacher decides who teaches each subject */}
+                {isClassTeacher && (
+                    <Link href={`/teacher/classroom/${classroomId}/subjects`} className="group">
+                        <div className="bg-white rounded-xl shadow-md border-t-4 border-emerald-500 hover:shadow-lg transition-all duration-300 h-full">
+                            <div className="p-6 flex flex-col h-full justify-between">
+                                <div>
+                                    <div className="flex justify-between items-start mb-4">
+                                        <div className="bg-emerald-50 p-3 rounded-lg text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white transition-colors">
+                                            <Library size={24} />
+                                        </div>
+                                    </div>
+                                    <h2 className="text-xl font-bold text-slate-800 mb-2">Subjects &amp; Teachers</h2>
+                                    <p className="text-slate-500 text-sm">Add subjects to your class and choose who teaches each one.</p>
+                                </div>
+                                <div className="mt-6 flex items-center text-emerald-600 font-medium text-sm group-hover:translate-x-1 transition-transform">
+                                    Manage Subjects <ArrowLeft className="ml-1 rotate-180" size={16} />
+                                </div>
+                            </div>
+                        </div>
+                    </Link>
+                )}
             </div>
 
             {/* Latest announcements posted to this class */}

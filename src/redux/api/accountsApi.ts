@@ -130,6 +130,24 @@ export interface AnnualFeeSummary {
     isConfigured: boolean;
 }
 
+/** The signed-in accountant's own details (GET /accounts/me). */
+export interface AccountantProfile {
+    id: string;
+    fullName: string;
+    employeeId: string | null;
+    designation: string | null;
+    department: string | null;
+    email: string;
+    role: string;
+    isActive: boolean;
+    status: string;
+    primaryContact: string | null;
+    secondaryContact: string | null;
+    residentialAddress: string | null;
+    joiningDate: string | null;
+    profileImage: string | null;
+}
+
 export interface StudentDetailResponse {
     studentId: string;
     fullName: string;
@@ -208,6 +226,10 @@ export const accountsApi = baseApi.enhanceEndpoints({ addTagTypes: ['AccountsInc
     overrideExisting: process.env.NODE_ENV === "development",
     endpoints: (builder) => ({
         // Classroom Fees
+        getAccountantProfile: builder.query<AccountantProfile, void>({
+            query: () => ({ url: '/accounts/me', method: 'GET' }),
+        }),
+
         getClassroomsWithFees: builder.query<ClassroomWithFees[], void>({
             query: () => ({ url: '/accounts/classrooms/fees', method: 'GET' }),
             providesTags: ['AccountsFees'],
@@ -440,6 +462,7 @@ export const accountsApi = baseApi.enhanceEndpoints({ addTagTypes: ['AccountsInc
 });
 
 export const {
+    useGetAccountantProfileQuery,
     useGetClassroomsWithFeesQuery,
     useUpsertClassroomFeesMutation,
     useApplyClassroomOtherFeesMutation,

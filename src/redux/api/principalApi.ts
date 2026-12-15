@@ -43,18 +43,6 @@ export interface PrincipalFullProfile {
     profileImage: string | null;
 }
 
-export interface UpdatePrincipalProfilePayload {
-    fullName?: string;
-    dob?: string;
-    gender?: string;
-    residentialAddress?: string;
-    primaryContact?: string;
-    secondaryContact?: string;
-    email?: string;
-    designation?: string;
-    department?: string;
-}
-
 export interface ClassroomSummary {
     id: string;
     name: string;
@@ -147,6 +135,49 @@ export interface SubjectSummary {
     teachers: { id: string; fullName: string; employeeId: string }[];
 }
 
+export type ResultExamType = 'HALF_YEARLY' | 'FINAL';
+
+/** Where one class's results for one exam stand. SCHEDULED: published with a release time still to come. */
+export type ResultPhase = 'DRAFT' | 'IN_REVIEW' | 'SCHEDULED' | 'PUBLISHED';
+
+export interface ResultPublication {
+    classroomId: string;
+    classroomName: string;
+    session: string;
+    examType: ResultExamType;
+    status: 'DRAFT' | 'IN_REVIEW' | 'PUBLISHED';
+    phase: ResultPhase;
+    submittedAt: string | null;
+    scheduledAt: string | null;
+    publishedAt: string | null;
+    marks: {
+        totalSubjects: number;
+        totalStudents: number;
+        completeStudents: number;
+        isComplete: boolean;
+        /** The first 50 students with marks missing. */
+        incomplete: Array<{ studentId: string; fullName: string; classRoll: number | null; missingSubjects: string[] }>;
+    };
+    canSubmitReview: boolean;
+    canPublish: boolean;
+}
+
+export interface AdmitCardRelease {
+    classroomId: string;
+    examType: ResultExamType;
+    /** Cards generated so far for this class and exam. */
+    cardsIssued: number;
+    /** Null: no release time is set, so issued cards are visible. */
+    releaseAt: string | null;
+    /** True when cards of this class and exam have different release times. */
+    mixed: boolean;
+    releasedCards: number;
+}
+
+export interface SchoolSettings {
+    attendanceEditWindowHours: number;
+}
+
 export const principalApi = baseApi.injectEndpoints({
     // Dev hot reload can evaluate this module twice; re-injecting the same endpoints is expected there.
     overrideExisting: process.env.NODE_ENV === "development",
@@ -175,6 +206,7 @@ export const principalApi = baseApi.injectEndpoints({
 
         getClassroomStudents: builder.query<ClassroomStudent[], string>({
             query: (classroomId) => ({ url: `/principal/classrooms/${classroomId}/students`, method: 'GET' }),
+            providesTags: (_result, _error, classroomId) => [{ type: 'ClassroomStudents', id: classroomId }],
         }),
 
         getNextClassrooms: builder.query<ClassroomSummary[], string>({
@@ -245,10 +277,6 @@ export const principalApi = baseApi.injectEndpoints({
             invalidatesTags: ['PrincipalProfile'],
         }),
 
-        updatePrincipalProfile: builder.mutation<{ id: string; fullName: string }, UpdatePrincipalProfilePayload>({
-            query: (body) => ({ url: '/principal/update-profile', method: 'PATCH', body }),
-        }),
-
         addStudent: builder.mutation<unknown, {
             admissionDate?: string;
             userEmail: string;
@@ -290,8 +318,10 @@ export const principalApi = baseApi.injectEndpoints({
             query: (body) => ({ url: '/principal/promote', method: 'POST', body }),
         }),
 
-        uploadProfileImage: builder.mutation<{ success: boolean; imageUrl: string }, { imageUrl: string }>({
-            query: (body) => ({ url: '/upload/profile-image', method: 'POST', body }),
+        // The photo printed on the student's admit card and report card (image as a data URL).
+        uploadStudentPhoto: builder.mutation<{ success: boolean; studentId: string; imageUrl: string }, { studentId: string; classroomId: string; imageUrl: string }>({
+            query: ({ studentId, imageUrl }) => ({ url: `/principal/students/${studentId}/profile-image`, method: 'POST', body: { imageUrl } }),
+            invalidatesTags: (_result, _error, arg) => ['StudentDetail', { type: 'ClassroomStudents', id: arg.classroomId }],
         }),
 
         getStudentAdmitCardPreview: builder.query<AdmitCardPreview, { studentId: string; examType: string }>({
@@ -313,6 +343,45 @@ export const principalApi = baseApi.injectEndpoints({
             }),
         }),
 
+        // ── Results: review, publish, withdraw (one class and one exam at a time) ──
+        getResultPublication: builder.query<ResultPublication, { classroomId: string; examType: ResultExamType }>({
+            query: (params) => ({ url: '/principal/results/publication', method: 'GET', params }),
+            providesTags: (_result, _error, arg) => [{ type: 'ResultPublication', id: `${arg.classroomId}:${arg.examType}` }],
+        }),
+        submitResultReview: builder.mutation<ResultPublication, { classroomId: string; examType: ResultExamType }>({
+            query: (body) => ({ url: '/principal/results/publication/submit-review', method: 'POST', body }),
+            invalidatesTags: (_result, _error, arg) => [{ type: 'ResultPublication', id: `${arg.classroomId}:${arg.examType}` }],
+        }),
+        // Leave scheduledAt out to publish straight away.
+        publishResults: builder.mutation<ResultPublication, { classroomId: string; examType: ResultExamType; scheduledAt?: string }>({
+            query: (body) => ({ url: '/principal/results/publication/publish', method: 'POST', body }),
+            invalidatesTags: (_result, _error, arg) => [{ type: 'ResultPublication', id: `${arg.classroomId}:${arg.examType}` }],
+        }),
+        withdrawResults: builder.mutation<ResultPublication, { classroomId: string; examType: ResultExamType }>({
+            query: (body) => ({ url: '/principal/results/publication/withdraw', method: 'POST', body }),
+            invalidatesTags: (_result, _error, arg) => [{ type: 'ResultPublication', id: `${arg.classroomId}:${arg.examType}` }],
+        }),
+
+        // ── Admit-card release (applies to cards already generated) ──
+        getAdmitCardRelease: builder.query<AdmitCardRelease, { classroomId: string; examType: ResultExamType }>({
+            query: (params) => ({ url: '/principal/admit-cards/release', method: 'GET', params }),
+            providesTags: (_result, _error, arg) => [{ type: 'AdmitCardRelease', id: `${arg.classroomId}:${arg.examType}` }],
+        }),
+        // releaseAt null: visible to students straight away.
+        setAdmitCardRelease: builder.mutation<{ releaseAt: string | null; updated: number }, { classroomId: string; examType: ResultExamType; releaseAt: string | null }>({
+            query: (body) => ({ url: '/principal/admit-cards/release', method: 'PATCH', body }),
+            invalidatesTags: (_result, _error, arg) => [{ type: 'AdmitCardRelease', id: `${arg.classroomId}:${arg.examType}` }],
+        }),
+
+        getPrincipalSchoolSettings: builder.query<SchoolSettings, void>({
+            query: () => ({ url: '/principal/settings', method: 'GET' }),
+            providesTags: ['SchoolSettings'],
+        }),
+        updatePrincipalSchoolSettings: builder.mutation<SchoolSettings, SchoolSettings>({
+            query: (body) => ({ url: '/principal/settings', method: 'PATCH', body }),
+            invalidatesTags: ['SchoolSettings'],
+        }),
+
         rollArrangeByName: builder.mutation<{ count: number }, { classroomId: string }>({
             query: ({ classroomId }) => ({
                 url: `/principal/classrooms/${classroomId}/roll-arrange`,
@@ -326,7 +395,6 @@ export const {
     useGetPrincipalProfileQuery,
     useGetPrincipalMessageRecipientsQuery,
     useUpdateMarksEntrySettingMutation,
-    useUpdatePrincipalProfileMutation,
     useGetAllClassroomsQuery,
     useCreateClassroomMutation,
     useDeleteClassroomMutation,
@@ -347,8 +415,16 @@ export const {
     useAddSubjectWithTeacherMutation,
     useUpdateSubjectMutation,
     useDeleteSubjectMutation,
-    useUploadProfileImageMutation,
+    useUploadStudentPhotoMutation,
     useGetStudentAdmitCardPreviewQuery,
     useCreateAdmitCardMutation,
     useRollArrangeByNameMutation,
+    useGetResultPublicationQuery,
+    useSubmitResultReviewMutation,
+    usePublishResultsMutation,
+    useWithdrawResultsMutation,
+    useGetAdmitCardReleaseQuery,
+    useSetAdmitCardReleaseMutation,
+    useGetPrincipalSchoolSettingsQuery,
+    useUpdatePrincipalSchoolSettingsMutation,
 } = principalApi;

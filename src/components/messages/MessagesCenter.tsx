@@ -8,7 +8,8 @@ import { AttachmentPicker, MessageAttachmentView, useSendMessageWithAttachment }
 import {
     useGetConversationQuery,
     useGetConversationsQuery,
-    useSendMessageMutation,
+    BULK_MESSAGE_LIMIT,
+    useSendBulkMessageMutation,
     useUploadMessageAttachmentMutation,
     type MessageItem,
 } from "@/redux/api/operationsApi";
@@ -33,7 +34,8 @@ type Props = {
 const ROLE_LABEL: Record<string, string> = { TEACHER: "Teacher", "Class Teacher": "Class Teacher", PRINCIPAL: "Principal", ACCOUNTANT: "Accountant", SUPER_ADMIN: "Super Admin", STUDENT: "Student", STAFF: "Staff" };
 const PAGE_SIZE = 30;
 const PICK_PAGE = 50;
-const SEND_CONCURRENCY = 4;
+/** The longest message the server accepts. */
+const MAX_MESSAGE_LENGTH = 5000;
 const OTHER_GROUP = "Other senders";
 
 /** School order: Nursery, LKG, UKG/KG, then Class 1, 2 … 12. */
@@ -81,12 +83,15 @@ export default function MessagesCenter({ title = "Messages", recipients, backHre
     const [picked, setPicked] = useState<Set<string>>(() => new Set());
     const [draft, setDraft] = useState("");
     const [draftFile, setDraftFile] = useState<File | null>(null);
-    const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+    const [massBusy, setMassBusy] = useState(false);
+    // Shown in place of the form when some of the picked people could not be written to.
+    const [massResult, setMassResult] = useState<{ sent: number; skipped: { id: string; reason: string; person?: MessageRecipient }[] } | null>(null);
 
     const { send: sendWithAttachment, busy: sendingOne, uploading } = useSendMessageWithAttachment();
-    const [sendMessage] = useSendMessageMutation();
+    const [sendBulk] = useSendBulkMessageMutation();
     const [uploadAttachment, { isLoading: uploadingMass }] = useUploadMessageAttachmentMutation();
-    const sending = sendingOne || progress !== null;
+    const sending = sendingOne || massBusy;
+    const draftTooLong = draft.trim().length > MAX_MESSAGE_LENGTH;
 
     // Refresh in the background, but not while the tab is hidden.
     const { data: conversations = [] } = useGetConversationsQuery(currentUserId, { skip: !currentUserId, pollingInterval: 30000, skipPollingIfUnfocused: true });
@@ -142,6 +147,7 @@ export default function MessagesCenter({ title = "Messages", recipients, backHre
         setComposeGroup(massMessaging && sendGroups.length > 1 ? "" : activeGroup);
         setComposeClass(""); setComposeSection(""); setPickSearch(""); setPickShown(PICK_PAGE);
         setPicked(new Set());
+        setMassResult(null);
         setSendOpen(true);
     };
     const togglePick = (ids: string[], on: boolean) => setPicked(prev => { const next = new Set(prev); ids.forEach(id => (on ? next.add(id) : next.delete(id))); return next; });
@@ -162,37 +168,43 @@ export default function MessagesCenter({ title = "Messages", recipients, backHre
     const sendMass = async () => {
         const ids = [...picked];
         const content = draft.trim();
-        if (ids.length === 0 || (!content && !draftFile)) return;
-        let attachment;
+        if (ids.length === 0 || (!content && !draftFile) || draftTooLong) return;
+        setMassBusy(true);
         try {
-            attachment = draftFile ? await uploadAttachment(draftFile).unwrap() : undefined;
-        } catch (err) { toast.error(apiErrorMessage(err, "The attachment could not be uploaded. Try again.")); return; }
-        setProgress({ done: 0, total: ids.length });
-        const failed: string[] = [];
-        let done = 0;
-        let next = 0;
-        const worker = async () => {
-            while (next < ids.length) {
-                const id = ids[next++];
-                try { await sendMessage({ receiverId: id, content, ...(attachment && { attachment }) }).unwrap(); }
-                catch { failed.push(id); }
-                done += 1;
-                setProgress({ done, total: ids.length });
+            let attachment;
+            try {
+                attachment = draftFile ? await uploadAttachment(draftFile).unwrap() : undefined;
+            } catch (err) { toast.error(apiErrorMessage(err, "The attachment could not be uploaded. Try again.")); return; }
+            let sent = 0;
+            const skipped: { id: string; reason: string }[] = [];
+            for (let from = 0; from < ids.length; from += BULK_MESSAGE_LIMIT) {
+                const batch = ids.slice(from, from + BULK_MESSAGE_LIMIT);
+                try {
+                    const result = await sendBulk({ receiverIds: batch, content, ...(attachment && { attachment }) }).unwrap();
+                    sent += result.sent;
+                    skipped.push(...result.failed.map(f => ({ id: f.receiverId, reason: f.reason })));
+                } catch (err) {
+                    // Keep only the people not reached yet, so pressing Send again never repeats a copy that went out.
+                    setPicked(new Set(ids.slice(from)));
+                    const before = sent > 0 ? `Sent to ${sent} people so far. ` : "";
+                    // A dropped connection says nothing about whether the server finished the job.
+                    toast.error(before + ((err as { status?: unknown })?.status === "FETCH_ERROR"
+                        ? "The connection dropped, so the message may or may not have gone out. Check Recent before sending again."
+                        : apiErrorMessage(err, "The message could not be sent. Try again.")), { duration: 8000 });
+                    return;
+                }
             }
-        };
-        await Promise.all(Array.from({ length: Math.min(SEND_CONCURRENCY, ids.length) }, worker));
-        setProgress(null);
-        if (failed.length === 0) {
-            toast.success(ids.length === 1 ? "Message sent" : `Message sent to ${ids.length} people`);
-            setDraft(""); setDraftFile(null); setPicked(new Set()); setSendOpen(false);
-        } else {
-            // Keep only the people it failed for, so "Send" retries just them.
-            setPicked(new Set(failed));
-            toast.error(`Sent to ${ids.length - failed.length} of ${ids.length}. ${failed.length} did not go through; press Send to retry them.`);
-        }
+            setDraft(""); setDraftFile(null); setPicked(new Set());
+            if (skipped.length === 0) {
+                toast.success(sent === 1 ? "Message sent" : `Message sent to ${sent} people`);
+                setSendOpen(false);
+            } else {
+                setMassResult({ sent, skipped: skipped.map(f => ({ ...f, person: writable.find(r => r.id === f.id) })) });
+            }
+        } finally { setMassBusy(false); }
     };
 
-    const close = () => { if (!progress) setSendOpen(false); };
+    const close = () => { if (!massBusy) setSendOpen(false); };
 
     return (
         <div className="min-h-full bg-slate-50 px-3 py-5 sm:px-6 sm:py-8">
@@ -290,7 +302,31 @@ export default function MessagesCenter({ title = "Messages", recipients, backHre
             )}
 
             {/* Compose: header and Send button stay put, only the form scrolls. */}
-            {sendOpen && (
+            {sendOpen && massResult && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4" onClick={close}>
+                    <div role="dialog" aria-modal="true" aria-label="Send result" className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={e => e.stopPropagation()}>
+                        <div className="flex shrink-0 items-start justify-between gap-3 border-b p-4 sm:p-5">
+                            <div>
+                                <h3 className="text-xl font-bold text-slate-900">{massResult.sent > 0 ? `Sent to ${massResult.sent} ${massResult.sent === 1 ? "person" : "people"}` : "Message not sent"}</h3>
+                                <p className="mt-0.5 text-sm text-slate-600">{massResult.skipped.length} {massResult.skipped.length === 1 ? "person did" : "people did"} not get it. The reason is next to each name.</p>
+                            </div>
+                            <button onClick={close} aria-label="Close" className="flex h-10 w-10 shrink-0 items-center justify-center"><X className="text-slate-400" /></button>
+                        </div>
+                        <ul className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto px-4 sm:px-5">
+                            {massResult.skipped.map(f => (
+                                <li key={f.id} className="py-3">
+                                    <p className="text-sm font-semibold text-slate-800">{f.person?.name ?? "Unknown person"}{f.person && <span className="font-normal text-slate-500"> · {f.person.className ? `${f.person.className}${f.person.section ? ` ${f.person.section}` : ""}` : f.person.role}</span>}</p>
+                                    <p className="mt-0.5 text-sm text-slate-600">{f.reason}</p>
+                                </li>
+                            ))}
+                        </ul>
+                        <div className="shrink-0 border-t bg-white p-4 sm:p-5">
+                            <button onClick={close} className="w-full rounded-xl bg-blue-600 py-3 text-sm font-bold text-white">Done</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+            {sendOpen && !massResult && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4" onClick={close}>
                     <div role="dialog" aria-modal="true" aria-label={massMessaging ? "New message" : "Send a message"} className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={e => e.stopPropagation()}>
                         <div className="flex shrink-0 items-center justify-between border-b p-4 sm:p-5">
@@ -400,6 +436,7 @@ export default function MessagesCenter({ title = "Messages", recipients, backHre
                             )}
                             <label className={labelCls}>Message
                                 <textarea value={draft} onChange={e => setDraft(e.target.value)} rows={5} placeholder="Type your message here..." className={`${fieldCls} resize-none`} />
+                                {draftTooLong && <span role="alert" className="mt-1 block text-sm font-medium text-red-600">This is {draft.trim().length.toLocaleString("en-IN")} characters. Shorten it to {MAX_MESSAGE_LENGTH.toLocaleString("en-IN")} or fewer.</span>}
                             </label>
                             <div>
                                 <p className={labelCls}>Attachment <span className="font-normal text-slate-500">(optional, up to 10 MB)</span></p>
@@ -408,11 +445,11 @@ export default function MessagesCenter({ title = "Messages", recipients, backHre
                         </div>
                         <div className="shrink-0 border-t bg-white p-4 sm:p-5">
                             {massMessaging ? (
-                                <button disabled={picked.size === 0 || (!draft.trim() && !draftFile) || sending} onClick={sendMass} className="w-full rounded-xl bg-blue-600 py-3 text-sm font-bold text-white disabled:opacity-40">
-                                    {uploadingMass ? "Uploading..." : progress ? `Sending ${progress.done} of ${progress.total}...` : picked.size > 0 ? `Send to ${picked.size} ${picked.size === 1 ? "person" : "people"}` : "Send"}
+                                <button disabled={picked.size === 0 || (!draft.trim() && !draftFile) || draftTooLong || sending} onClick={sendMass} className="w-full rounded-xl bg-blue-600 py-3 text-sm font-bold text-white disabled:opacity-40">
+                                    {uploadingMass ? "Uploading..." : massBusy ? `Sending to ${picked.size} ${picked.size === 1 ? "person" : "people"}...` : picked.size > 0 ? `Send to ${picked.size} ${picked.size === 1 ? "person" : "people"}` : "Send"}
                                 </button>
                             ) : (
-                                <button disabled={!composeTo || (!draft.trim() && !draftFile) || sending} onClick={() => composeTo && sendOne(composeTo, draft, draftFile)} className="w-full rounded-xl bg-blue-600 py-3 text-sm font-bold text-white disabled:opacity-40">
+                                <button disabled={!composeTo || (!draft.trim() && !draftFile) || draftTooLong || sending} onClick={() => composeTo && sendOne(composeTo, draft, draftFile)} className="w-full rounded-xl bg-blue-600 py-3 text-sm font-bold text-white disabled:opacity-40">
                                     {uploading ? "Uploading..." : sending ? "Sending..." : "Send Message"}
                                 </button>
                             )}

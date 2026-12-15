@@ -104,6 +104,25 @@ export function StatCard({ label, value, note, tone = "text-gray-800", action }:
     );
 }
 
+// ─── Class order ───────────────────────────────────────────────────
+
+/** School order for a grade: Nursery, LKG/KG, UKG, then 1 to 12. Unknown grades go last. */
+export function gradeRank(grade: string) {
+    const g = grade.trim().toUpperCase().replace(/^(GRADE|CLASS)\s*/, "");
+    const named: Record<string, number> = { NURSERY: -3, LKG: -2, KG: -2, UKG: -1 };
+    if (g in named) return named[g];
+    const n = Number.parseInt(g, 10);
+    return Number.isFinite(n) ? n : 99;
+}
+
+type ClassOrder = { name: string; grade: string; section: string };
+
+/** One order across every classroom: grade (Nursery … 12), then section, then name. */
+export const bySchoolOrder = (a: ClassOrder, b: ClassOrder) =>
+    gradeRank(a.grade) - gradeRank(b.grade) ||
+    a.section.localeCompare(b.section, "en-IN", { numeric: true, sensitivity: "base" }) ||
+    a.name.localeCompare(b.name, "en-IN", { numeric: true });
+
 // ─── Dates ─────────────────────────────────────────────────────────
 
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();

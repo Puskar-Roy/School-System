@@ -98,6 +98,15 @@ export interface GradeSections {
   sections: ClassroomSection[];
 }
 
+/** Result of a bulk send: how many copies went out, and who was skipped and why. */
+export interface BulkMessageResult {
+  sent: number;
+  failed: Array<{ receiverId: string; reason: string }>;
+}
+
+/** Most people one POST /operations/messages/bulk call accepts. */
+export const BULK_MESSAGE_LIMIT = 2000;
+
 export const operationsApi = baseApi.injectEndpoints({
   // Dev hot reload can evaluate this module twice; re-injecting the same endpoints is expected there.
   overrideExisting: process.env.NODE_ENV === "development",
@@ -131,6 +140,12 @@ export const operationsApi = baseApi.injectEndpoints({
 
     sendMessage: builder.mutation<{ id: string; content: string; senderId: string; receiverId: string }, { receiverId: string; content: string; attachment?: MessageAttachment }>({
       query: (body) => ({ url: '/operations/message', method: 'POST', body }),
+      invalidatesTags: ['Conversations', 'Messages'],
+    }),
+
+    // One request for many people; each person still gets their own private copy.
+    sendBulkMessage: builder.mutation<BulkMessageResult, { receiverIds: string[]; content: string; attachment?: MessageAttachment }>({
+      query: (body) => ({ url: '/operations/messages/bulk', method: 'POST', body }),
       invalidatesTags: ['Conversations', 'Messages'],
     }),
 
@@ -187,6 +202,7 @@ export const {
   useGetSectionsByGradeQuery,
   useCreateAnnouncementMutation,
   useSendMessageMutation,
+  useSendBulkMessageMutation,
   useUploadMessageAttachmentMutation,
   useGetConversationsQuery,
   useGetConversationQuery,

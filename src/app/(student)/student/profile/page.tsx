@@ -18,10 +18,12 @@ import {
     CheckCircle2,
     Lock,
 } from "lucide-react";
-import { useGetProfileQuery } from "@/redux/api/studentApi";
+import { useGetProfileQuery, useListReportCardsQuery } from "@/redux/api/studentApi";
+import { publishedMarks } from "@/components/student/publishedMarks";
 
 export default function ProfilePage() {
     const { data: profile, isLoading, refetch } = useGetProfileQuery();
+    const { data: reportCards } = useListReportCardsQuery();
     if (isLoading) {
         return (
             <div className="min-h-screen bg-gray-50 flex items-center justify-center">
@@ -52,16 +54,8 @@ export default function ProfilePage() {
     const { personal, academic, currentClass } = profile;
     const profileImage = personal.profileImage;
 
-    // Helper to generate academic history from marksByClass
-    const academicHistory = Object.entries(profile.marksByClass ?? {})
-        .map(([label, marks]) => {
-            const match = label.match(/\((\d{4})\)/);
-            const year = match ? parseInt(match[1]) : new Date().getFullYear();
-            const session = `${year - 1}-${year}`;
-            return { class: label, session, year, marks };
-        })
-        // Newest class first.
-        .sort((a, b) => b.year - a.year);
+    // Marks by class and session, without exam marks the principal hasn't published.
+    const academicHistory = publishedMarks(profile.marksByClass, reportCards);
 
     // Format date helper
     const formatDate = (dateStr: string | null | undefined) => {
@@ -189,16 +183,16 @@ export default function ProfilePage() {
                                     </div>
                                     <div>
                                         <h2 className="text-xl font-bold text-gray-800">Academic History</h2>
-                                        <p className="text-sm text-gray-500">Marks your teachers have entered, by class</p>
+                                        <p className="text-sm text-gray-500">Published marks, by class</p>
                                     </div>
                                 </div>
                             </div>
 
                             {/* Phones: one block per class */}
                             <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200 md:hidden">
-                                {academicHistory.map((record, i) => (
-                                    <li key={i} className="p-4">
-                                        <p className="text-sm font-semibold text-gray-800">{record.class}</p>
+                                {academicHistory.map((record) => (
+                                    <li key={record.key} className="p-4">
+                                        <p className="text-sm font-semibold text-gray-800">{record.className}</p>
                                         <p className="text-xs text-gray-500">Session {record.session}</p>
                                         <div className="mt-2 flex flex-wrap gap-2">
                                             {record.marks.length === 0 ? (
@@ -225,9 +219,9 @@ export default function ProfilePage() {
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-gray-100 bg-white">
-                                        {academicHistory.map((record, i) => (
-                                            <tr key={i}>
-                                                <td className="px-4 py-3 text-sm text-gray-800 font-medium">{record.class}</td>
+                                        {academicHistory.map((record) => (
+                                            <tr key={record.key}>
+                                                <td className="px-4 py-3 text-sm text-gray-800 font-medium">{record.className}</td>
                                                 <td className="px-4 py-3 text-sm text-gray-600 whitespace-nowrap">{record.session}</td>
                                                 <td className="px-4 py-3 text-sm text-gray-600">
                                                     {record.marks.length === 0 ? (

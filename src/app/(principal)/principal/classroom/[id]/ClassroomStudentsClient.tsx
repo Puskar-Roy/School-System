@@ -663,6 +663,7 @@ export default function ClassroomStudentsClient({ classroomId }: { classroomId: 
             {selectedStudentId && (
                 <StudentDetailModal
                     studentId={selectedStudentId}
+                    photo={students.find((s) => s.id === selectedStudentId)?.profileImage}
                     initialTab={studentTab}
                     onClose={closeStudent}
                     onStudentUpdate={handleStudentUpdated}

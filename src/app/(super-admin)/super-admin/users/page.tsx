@@ -9,10 +9,12 @@ import {
     useDeleteUserMutation,
     useUpdateUserMutation,
     useChangeUserPasswordMutation,
+    useUploadUserPhotoMutation,
     UserSummary,
     type UpdateUserPayload,
 } from "@/redux/api/superAdminApi";
 import { Tooltip } from "@/components/ui/tooltip";
+import PhotoUpload from "@/components/PhotoUpload";
 import { apiErrorMessage } from "@/lib/apiError";
 import { aadhaarIssue, emailIssue, passwordIssue, phoneIssue } from "@/lib/validation";
 
@@ -172,6 +174,7 @@ export default function UserManagementPage() {
     const [deleteUser, { isLoading: isDeleting }] = useDeleteUserMutation();
     const [updateUser, { isLoading: isUpdating }] = useUpdateUserMutation();
     const [changePassword, { isLoading: isChangingPassword }] = useChangeUserPasswordMutation();
+    const [uploadPhoto] = useUploadUserPhotoMutation();
 
     const usersFor = (tab: Tab): UserSummary[] => {
         if (!allUsers) return [];
@@ -520,6 +523,15 @@ export default function UserManagementPage() {
         );
     };
 
+    const avatar = (user: UserSummary) => user.profileImage ? (
+        // eslint-disable-next-line @next/next/no-img-element -- uploaded photo, host depends on the server's storage
+        <img src={user.profileImage} alt="" className="w-10 h-10 shrink-0 rounded-full object-cover" />
+    ) : (
+        <div aria-hidden="true" className="w-10 h-10 shrink-0 rounded-full bg-rose-100 flex items-center justify-center text-rose-600 font-bold text-sm">
+            {user.fullName.charAt(0)}
+        </div>
+    );
+
     const openDelete = (user: UserSummary) => {
         setSelectedUser(user);
         setShowDeleteModal(true);
@@ -722,9 +734,7 @@ export default function UserManagementPage() {
                         paginatedUsers.map((user) => (
                             <li key={user.id} className="px-4 sm:px-6 py-4">
                                 <div className="flex items-start gap-3">
-                                    <div className="w-10 h-10 shrink-0 rounded-full bg-rose-100 flex items-center justify-center text-rose-600 font-bold text-sm">
-                                        {user.fullName.charAt(0)}
-                                    </div>
+                                    {avatar(user)}
                                     <div className="min-w-0 flex-1">
                                         <div className="flex flex-wrap items-center gap-2">
                                             <p className="text-sm font-semibold text-gray-800 break-words">{user.fullName}</p>
@@ -794,9 +804,7 @@ export default function UserManagementPage() {
                                     <tr key={user.id} className="hover:bg-gray-50 transition-colors">
                                         <td className={bodyCell}>
                                             <div className="flex items-center">
-                                                <div className="w-10 h-10 shrink-0 rounded-full bg-rose-100 flex items-center justify-center text-rose-600 font-bold text-sm">
-                                                    {user.fullName.charAt(0)}
-                                                </div>
+                                                {avatar(user)}
                                                 <div className="ml-3">
                                                     <p className="text-sm font-medium text-gray-800">{user.fullName}</p>
                                                 </div>
@@ -1193,6 +1201,17 @@ export default function UserManagementPage() {
                         </div>
 
                         <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+                            <PhotoUpload
+                                name={selectedUser.fullName}
+                                image={selectedUser.profileImage}
+                                accent="rose"
+                                note={selectedUser.role === "STUDENT" ? "Saved as soon as you choose it. Printed on the admit card and report card." : "Saved as soon as you choose it."}
+                                onUpload={async (imageUrl) => {
+                                    const saved = await uploadPhoto({ userId: selectedUser.userId, imageUrl }).unwrap();
+                                    refetch();
+                                    return saved.imageUrl;
+                                }}
+                            />
                             <div className="border-b border-gray-200 pb-5">
                                 <h3 className="text-lg font-bold text-gray-800 mb-4">Account Details</h3>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

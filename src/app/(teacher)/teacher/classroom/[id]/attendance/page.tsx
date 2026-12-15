@@ -1,7 +1,7 @@
 "use client";
 
 import { use, useMemo, useState } from "react";
-import { Calendar, Plus, Users, CheckCircle, Loader2, History, X } from "lucide-react";
+import { Calendar, Plus, Users, CheckCircle, Loader2, History, Pencil, X } from "lucide-react";
 import Link from "next/link";
 import toast from 'react-hot-toast';
 import { useGetAttendanceByDateQuery, useGetClassDetailsQuery, useGetClassStudentsQuery, useGetTeacherProfileQuery, useMarkAttendanceMutation } from "@/redux/api/teacherApi";
@@ -10,6 +10,7 @@ import { todayLocal } from "@/lib/dates";
 import { byRoll, rollOf } from "@/lib/roll";
 import { paginate, readAuthUser } from "@/components/teacher/helpers";
 import { OldPager, OldPills, OldSearch } from "@/components/teacher/OldControls";
+import EditRegisterDialog, { editUntilText } from "@/components/teacher/EditRegisterDialog";
 
 type RegisterFilter = "ALL" | "PRESENT" | "ABSENT";
 
@@ -17,6 +18,7 @@ export default function AttendancePage({ params }: { params: Promise<{ id: strin
     const { id: classroomId } = use(params);
     const [isMarking, setIsMarking] = useState(false);
     const [isConfirming, setIsConfirming] = useState(false);
+    const [isEditing, setIsEditing] = useState(false);
 
     // Portal layouts render pages only after their auth check, so localStorage is readable here.
     const [{ teacherId }] = useState(readAuthUser);
@@ -28,7 +30,8 @@ export default function AttendancePage({ params }: { params: Promise<{ id: strin
     const { data: profile, isLoading: profileLoading } = useGetTeacherProfileQuery();
     const { data: details } = useGetClassDetailsQuery(classroomId);
     const studentsQ = useGetClassStudentsQuery(classroomId);
-    const todayQ = useGetAttendanceByDateQuery({ classroomId, date });
+    // Checked again every minute, so the Edit button goes away when the time for corrections runs out.
+    const todayQ = useGetAttendanceByDateQuery({ classroomId, date }, { pollingInterval: 60000, skipPollingIfUnfocused: true, refetchOnMountOrArgChange: true });
     const [markAttendance, { isLoading: isSubmitting }] = useMarkAttendanceMutation();
 
     const students = useMemo(() => [...(studentsQ.data ?? [])].sort(byRoll), [studentsQ.data]);
@@ -37,13 +40,16 @@ export default function AttendancePage({ params }: { params: Promise<{ id: strin
     // Check if current teacher is class teacher of this classroom
     const isClassTeacher = profile?.classTeacherOf?.id === classroomId;
 
-    // Today's register comes from the by-date endpoint. The backend would add a second set of rows if
-    // the register were saved twice in one day, so once it exists marking is switched off.
+    // Today's register comes from the by-date endpoint. It is marked once; after that the class teacher
+    // can correct it until `editableUntil`.
     const records = useMemo(
         () => [...(todayQ.data?.records ?? [])].map((r) => ({ ...r, rollNumber: r.rollNumber === "—" ? null : r.rollNumber })).sort(byRoll),
         [todayQ.data]
     );
     const markedToday = records.length > 0;
+    const canEdit = isClassTeacher && markedToday && !!todayQ.data?.editable;
+    const windowHours = todayQ.data?.editWindowHours;
+    const windowText = windowHours === undefined ? "a limited time" : windowHours < 1 ? `${Math.round(windowHours * 60)} minutes` : `${windowHours} ${windowHours === 1 ? "hour" : "hours"}`;
     const registerLoading = studentsLoading || todayQ.isLoading;
 
     // Local attendance toggle state (studentId -> boolean). Everyone starts present.
@@ -214,7 +220,7 @@ export default function AttendancePage({ params }: { params: Promise<{ id: strin
                             <div className="shrink-0 px-6 pt-6">
                                 <h3 className="text-xl font-bold text-gray-800 mb-2">Confirm Submission?</h3>
                                 <p className="text-gray-500">
-                                    Once submitted, you cannot edit this record. Teaching day count and student stats will be updated.
+                                    You can correct the register for {windowText} after you submit it. After that it can&apos;t be changed.
                                 </p>
                             </div>
 
@@ -262,6 +268,10 @@ export default function AttendancePage({ params }: { params: Promise<{ id: strin
                 </div>
             )}
 
+            {isEditing && todayQ.data && (
+                <EditRegisterDialog classroomId={classroomId} dateLabel={todayLabel} register={todayQ.data} onClose={() => { setIsEditing(false); studentsQ.refetch(); }} />
+            )}
+
             {/* Header */}
             <div className="flex flex-wrap items-center justify-between gap-4">
                 <h1 className="text-3xl font-bold text-gray-800">Daily Attendance Log</h1>
@@ -276,7 +286,15 @@ export default function AttendancePage({ params }: { params: Promise<{ id: strin
                     </Link>
 
                     {profileLoading ? null : isClassTeacher ? (
-                        markedToday ? (
+                        canEdit ? (
+                            <button
+                                onClick={() => setIsEditing(true)}
+                                className="min-h-10 px-5 py-2.5 rounded-lg font-semibold shadow-md transition-all flex items-center space-x-2 bg-emerald-600 text-white shadow-emerald-200 hover:bg-emerald-700"
+                            >
+                                <Pencil size={18} />
+                                <span>Edit Attendance</span>
+                            </button>
+                        ) : markedToday ? (
                             <div className="flex items-center space-x-2 px-4 py-2.5 bg-green-50 text-green-700 border border-green-100 rounded-lg text-sm font-semibold">
                                 <CheckCircle size={16} />
                                 <span>Marked for today</span>
@@ -413,6 +431,13 @@ export default function AttendancePage({ params }: { params: Promise<{ id: strin
                                 {isClassTeacher
                                     ? "Today's register hasn't been marked. Everyone starts as present; switch off the students who are absent."
                                     : `Today's register hasn't been marked. ${details?.classTeacherName ?? "The class teacher"} marks attendance for this class; it will appear here once it's saved.`}
+                            </p>
+                        )}
+                        {markedToday && isClassTeacher && todayQ.data?.editableUntil && (
+                            <p className="px-5 sm:px-6 py-3 text-sm text-gray-600 bg-gray-50 border-b border-gray-100">
+                                {canEdit
+                                    ? <>Something wrong? You can correct this register until <strong className="text-gray-800">{editUntilText(todayQ.data.editableUntil)}</strong>.</>
+                                    : `The time to correct this register ended at ${editUntilText(todayQ.data.editableUntil)}.`}
                             </p>
                         )}
                         {visibleRows.length === 0 ? (

@@ -3,36 +3,34 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
-import { Mail, ShieldCheck, User, KeyRound, LogOut, Loader2, BadgeCheck } from "lucide-react";
+import { Mail, KeyRound, LogOut, Loader2 } from "lucide-react";
 import { useForgotPasswordMutation } from "@/redux/api/authApi";
+import { useGetAccountantProfileQuery } from "@/redux/api/accountsApi";
 import { apiErrorMessage } from "@/lib/apiError";
 
-type StoredUser = { id: string; email: string; name: string; isActive: boolean };
-
-/** What the login stored about the accountant. The layout renders pages only after its auth check. */
-function readStoredUser(): StoredUser {
+/** The login email, for the password link, in case the profile can't be loaded. The layout renders pages only after its auth check. */
+function readLoginEmail(): string {
     try {
-        const user = JSON.parse(localStorage.getItem("authUser") || "{}");
-        return { id: user.id ?? "", email: user.email ?? "", name: user.name ?? user.fullName ?? "", isActive: user.isActive !== false };
+        return JSON.parse(localStorage.getItem("authUser") || "{}").email ?? "";
     } catch {
-        return { id: "", email: "", name: "", isActive: true };
+        return "";
     }
 }
 
 export default function AccountsProfilePage() {
     const router = useRouter();
-    const [user] = useState(readStoredUser);
+    const { data: profile, isLoading, isError, refetch } = useGetAccountantProfileQuery();
+    const [loginEmail] = useState(readLoginEmail);
+    const email = profile?.email ?? loginEmail;
     const [forgotPassword, { isLoading: sending }] = useForgotPasswordMutation();
     const [sent, setSent] = useState(false);
 
-    const displayName = user.name || "Accountant";
-
     const sendResetLink = async () => {
-        if (!user.email) return;
+        if (!email) return;
         try {
-            await forgotPassword({ email: user.email }).unwrap();
+            await forgotPassword({ email: email }).unwrap();
             setSent(true);
-            toast.success(`Password reset link sent to ${user.email}.`);
+            toast.success(`Password reset link sent to ${email}.`);
         } catch (err) {
             toast.error(apiErrorMessage(err, "The reset link wasn't sent. Check your connection and try again."));
         }
@@ -45,44 +43,62 @@ export default function AccountsProfilePage() {
         router.push("/login/accounts");
     };
 
-    const rows: { icon: React.ReactNode; label: string; value: string }[] = [
-        { icon: <User size={18} />, label: "Name", value: user.name || "Not provided by the server yet" },
-        { icon: <Mail size={18} />, label: "Email", value: user.email || "Not available" },
-        { icon: <ShieldCheck size={18} />, label: "Role", value: "Accountant" },
-        { icon: <BadgeCheck size={18} />, label: "Account status", value: user.isActive ? "Active" : "Inactive" },
-    ];
+    const rows: { label: string; value: string | null | undefined }[] = profile ? [
+        { label: "Employee ID", value: profile.employeeId },
+        { label: "Designation", value: profile.designation },
+        { label: "Department", value: profile.department },
+        { label: "Joining date", value: profile.joiningDate && new Date(profile.joiningDate).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" }) },
+        { label: "Primary contact", value: profile.primaryContact },
+        { label: "Secondary contact", value: profile.secondaryContact },
+        { label: "Address", value: profile.residentialAddress },
+        { label: "Account status", value: profile.isActive ? "Active" : "Inactive" },
+    ] : [];
 
     return (
         <div className="space-y-6 max-w-3xl">
             <div>
                 <h1 className="text-3xl font-bold text-gray-800">My Profile</h1>
-                <p className="text-gray-500 mt-1">Your accounts portal login</p>
+                <p className="text-gray-500 mt-1">Your details and accounts portal login</p>
             </div>
 
             <section aria-label="Account details" className="bg-white rounded-xl shadow-md border-t-4 border-amber-500 overflow-hidden">
-                <div className="flex items-center gap-4 p-5 sm:p-6 border-b border-gray-100">
-                    <div aria-hidden="true" className="w-16 h-16 shrink-0 rounded-full bg-amber-500 text-white flex items-center justify-center text-2xl font-bold">
-                        {displayName.charAt(0).toUpperCase()}
+                {isLoading ? (
+                    <div className="flex justify-center py-16" role="status" aria-label="Loading your profile"><Loader2 size={32} className="animate-spin text-amber-600" /></div>
+                ) : isError || !profile ? (
+                    <div className="px-5 py-12 text-center text-gray-500">
+                        <p className="font-medium">Your profile couldn&apos;t be loaded.</p>
+                        <p className="mt-1 text-sm">It might be a temporary problem — try again in a moment.</p>
+                        <button type="button" onClick={() => refetch()} className="mt-4 min-h-10 rounded-lg border border-gray-300 px-4 text-sm font-medium text-gray-700 hover:bg-gray-100">Try again</button>
                     </div>
-                    <div className="min-w-0">
-                        <p className="text-xl font-bold text-gray-900 break-words">{displayName}</p>
-                        <p className="text-sm text-gray-500 break-all">{user.email}</p>
-                    </div>
-                </div>
-                <dl className="divide-y divide-gray-100">
-                    {rows.map((r) => (
-                        <div key={r.label} className="flex flex-col gap-1 px-5 py-3.5 sm:flex-row sm:items-center sm:gap-4 sm:px-6">
-                            <dt className="flex items-center gap-2 text-sm font-medium text-gray-500 sm:w-48">
-                                <span aria-hidden="true" className="text-amber-600">{r.icon}</span>
-                                {r.label}
-                            </dt>
-                            <dd className="text-sm font-semibold text-gray-900 break-words">{r.value}</dd>
+                ) : (
+                    <>
+                        <div className="flex items-center gap-4 p-5 sm:p-6 border-b border-gray-100">
+                            {profile.profileImage ? (
+                                // eslint-disable-next-line @next/next/no-img-element -- uploaded photo, host depends on the server's storage
+                                <img src={profile.profileImage} alt={`Photo of ${profile.fullName}`} className="w-16 h-16 shrink-0 rounded-full object-cover" />
+                            ) : (
+                                <div aria-hidden="true" className="w-16 h-16 shrink-0 rounded-full bg-amber-500 text-white flex items-center justify-center text-2xl font-bold">
+                                    {profile.fullName.charAt(0).toUpperCase()}
+                                </div>
+                            )}
+                            <div className="min-w-0">
+                                <p className="text-xl font-bold text-gray-900 break-words">{profile.fullName}</p>
+                                <p className="text-sm text-gray-500 break-all">{profile.email}</p>
+                            </div>
                         </div>
-                    ))}
-                </dl>
-                <p className="px-5 pb-5 pt-1 text-xs text-gray-500 sm:px-6">
-                    Your name, contact details and photo are kept by the school office. Ask the Super Admin to update them.
-                </p>
+                        <dl className="divide-y divide-gray-100">
+                            {rows.map((r) => (
+                                <div key={r.label} className="flex flex-col gap-1 px-5 py-3.5 sm:flex-row sm:gap-4 sm:px-6">
+                                    <dt className="text-sm font-medium text-gray-500 sm:w-48 sm:shrink-0">{r.label}</dt>
+                                    <dd className={`min-w-0 text-sm break-words ${r.value ? "font-semibold text-gray-900" : "text-gray-500"}`}>{r.value || "Not added"}</dd>
+                                </div>
+                            ))}
+                        </dl>
+                        <p className="px-5 pb-5 pt-3 text-xs text-gray-500 border-t border-gray-100 sm:px-6">
+                            Your details and photo are kept by the school office. Ask the Super Admin to update them.
+                        </p>
+                    </>
+                )}
             </section>
 
             <section aria-labelledby="security-heading" className="bg-white rounded-xl shadow-md p-5 sm:p-6">
@@ -92,14 +108,14 @@ export default function AccountsProfilePage() {
                 </h2>
                 <p className="mt-1 text-sm text-gray-500">
                     {sent
-                        ? `A reset link is on its way to ${user.email}. Open it to choose a new password.`
+                        ? `A reset link is on its way to ${email}. Open it to choose a new password.`
                         : "We'll email you a link to choose a new password."}
                 </p>
                 <div className="mt-4 flex flex-col gap-3 sm:flex-row">
                     <button
                         type="button"
                         onClick={sendResetLink}
-                        disabled={sending || !user.email}
+                        disabled={sending || !email}
                         className="inline-flex min-h-10 items-center justify-center gap-2 px-5 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 transition-colors font-medium shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                         {sending ? <Loader2 size={16} className="animate-spin" /> : <Mail size={16} />}

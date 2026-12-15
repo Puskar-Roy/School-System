@@ -60,10 +60,11 @@ The redesigned code is kept on branch `backup/new-ui-2026-12-11` for reference. 
 | `components/messages/attachments.tsx` | File attachments for messages: picker, view, upload-then-send. The upload limit is 10 MB. |
 | `components/navigation/MobileRoleNavigation.tsx` | The phone tile menu and "Back to menu". |
 | `components/Providers.tsx` | Redux and the global toaster. |
+| `components/PhotoUpload.tsx` | Photo picker for a user or student. It shrinks the picture to an 800 px JPEG and saves it at once. Only the Super Admin and the principal (students only) get it. |
 | `components/accounts/{helpers.ts,controls.tsx,ledger.tsx,LedgerScreen.tsx}` | Accounts helpers: money, CSV, pills, pager, search, day grouping, and the shared Income/Expenses ledger. |
 | `components/principal/{ModalShell.tsx,helpers.tsx}` | Principal popup shell, pager, pills, stat card, day grouping. |
-| `components/teacher/{OldControls.tsx,helpers.ts,marksLogic.ts,messageRecipients.ts,MessagesGate.tsx,attendanceSummary.ts}` | Teacher controls, grade/score rules, recipient building, attendance %. |
-| `components/student/{helpers.ts,Pagination.tsx}` | Student pager, day grouping, dates. |
+| `components/teacher/{OldControls.tsx,helpers.ts,marksLogic.ts,messageRecipients.ts,MessagesGate.tsx,attendanceSummary.ts,EditRegisterDialog.tsx}` | Teacher controls, grade/score rules, recipient building, attendance %, and the popup that corrects a saved register. |
+| `components/student/{helpers.ts,Pagination.tsx,publishedMarks.ts}` | Student pager, day grouping, dates, and the filter that hides unpublished exam marks. |
 
 ### 5.1 MessagesCenter
 
@@ -74,7 +75,7 @@ The list is single-column, and a conversation opens in a popup. Each person row 
   - `group` creates tabs with counts.
   - `className` and `section` add class and section filters, in school order (Nursery, LKG, UKG/KG, 1…12).
   - `readOnly` keeps a person listed and readable but excludes them from compose, with replies off.
-- `massMessaging`: the top button becomes **New Message**, where you tick Everyone, whole groups, a filtered class or section, or individuals. Each person gets a separate copy (never a group chat). An attachment is uploaded once, sending runs with progress, and failed recipients stay ticked for a retry. It is on for Super Admin, Principal and Teacher; Accounts uses the single-recipient compose.
+- `massMessaging`: the top button becomes **New Message**, where you tick Everyone, whole groups, a filtered class or section, or individuals. Each person gets a separate copy (never a group chat). An attachment is uploaded once. Sending uses `POST /operations/messages/bulk` (up to 2000 people per request; never one request per person, because the server allows 30 messages a minute). A "Send result" popup lists anyone who was not reached, with the reason. It is on for Super Admin, Principal and Teacher; Accounts uses the single-recipient compose.
 - `canCompose={false}` hides the top button. Students use this and write by opening a contact.
 - `backHref`, `readOnlyRoles`.
 
@@ -94,6 +95,7 @@ The list is single-column, and a conversation opens in a popup. Each person row 
   - Off/On with an Undo toast, and Delete with a confirmation (the backend deactivates; see the handoff).
   - A separate **Add Non-Teaching Staff** form with no credentials.
   - Validation for email, password, phone, Aadhaar and name. Newest first where the data allows.
+  - Photos: added or changed in Edit User, and shown in the list.
 - **Notice Board:**
   - Category colours: General blue, Holidays emerald, Events orange, Exams purple, Emergency red.
   - Filter with counts, search, grouping by day, composer with preview and link validation, edit, and delete with a confirmation.
@@ -131,12 +133,13 @@ The list is single-column, and a conversation opens in a popup. Each person row 
 - **Latest Payments:** summary cards, search, mode pills, grouping by day, pagination.
 - **Notice Board:** read-only, newest first, with a simplified category filter.
 - **Messages:** tabs for Principal and admin, Class teachers and Students (all classes, with class and section), single-recipient compose. The client is satisfied with these, so no change.
-- **Profile:** `/accounts/profile`.
+- **Profile:** `/accounts/profile`, read-only, from `GET /accounts/me` (photo, employee ID, designation, department, contacts), plus the password link.
 
 ### Principal
 - **Classrooms:**
   - Figures for classrooms, students vs seats, active teachers and classes without a class teacher.
   - Marks-entry switches (Half Yearly and Final).
+  - Attendance corrections: how long a class teacher can change a saved register (30 minutes to 24 hours).
   - **One numeric order** (Nursery, LKG, UKG, 1…12, then section) with "Jump to" grade links, search, level pills and a "No class teacher" filter.
   - Cards show a seats meter.
 - **Create Classroom:**
@@ -147,7 +150,7 @@ The list is single-column, and a conversation opens in a popup. Each person row 
   - Class teacher, eligibility and type tiles.
   - Students with search, sort, eligibility and inactive pills, 10 per page, and the parent contact column from `2xl`.
   - The **student record** popup: Personal, Academic & Eligibility and Fees.
-    - The principal can edit personal, contact and parent details.
+    - The principal can edit personal, contact and parent details, and add or change the photo.
     - **Passwords are never shown.**
     - Making a student eligible is a clear step.
   - Settings: class teacher and subjects. One teacher may teach several subjects, and only teachers are listed.
@@ -158,6 +161,11 @@ The list is single-column, and a conversation opens in a popup. Each person row 
   - Eligible students only, by class roll, with search and pills.
   - Per-student Preview and PDF, and bulk download with progress.
   - "Review eligibility" for ineligible students.
+  - **Release to Students:** release now or at a chosen date and time. Cards generated before that time are held too.
+- **Results:** `/principal/results`.
+  - Half Yearly and Final, every class with its marks progress and status, search, 10 per page.
+  - Each class goes Draft, In review, then Published (now or scheduled). A class can't go to review while marks are missing; the popup lists who and which subject.
+  - Withdraw hides published results again.
 - **Notice Board:** publish, edit and delete, with category colours, search, grouping by day, composer preview and 10 per page.
 - **Messages:** tabs for Teachers, School office and Students, plus mass messaging.
 - **Profile:** read-only. The school administration makes changes.
@@ -165,12 +173,14 @@ The list is single-column, and a conversation opens in a popup. Each person row 
 ### Teacher
 - **Home:** welcome greeting with the teacher's name, summary cards (classes, class teacher of), class cards (own class first) and a "Mark today's attendance" link. "Students you teach" was removed at the client's request.
 - **Classroom:** a "You are the class teacher" or "You teach …" line, tools (Students, Announcements, Messages, Attendance, Marks), and the latest announcements.
+- **Subjects & Teachers** (class teacher only): add a subject, rename it, and choose its teachers. Removing a subject stays with the principal.
 - **Students:** search, 10 per page, class roll, **attendance % this month** (the one measure the client asked for), and a Message link per student.
 - **Attendance:**
   - Today's register from the by-date endpoint, with summary and split bar.
   - Marking popup: All present / All absent, search, and a review of absentees.
-  - One register per day. The Download button was removed at the client's request.
-- **Attendance history:** month stepper, summary, Marked / Not marked, 10 per page, and a day register popup with a Present/Absent filter. Its Excel download stays.
+  - One register per day. The class teacher can correct it with **Edit Attendance** until the time limit the principal set; the page shows that time.
+  - The Download button was removed at the client's request.
+- **Attendance history:** month stepper, summary, Marked / Not marked, 10 per page, and a day register popup with a Present/Absent filter and Edit while the time limit allows. Its Excel download stays.
 - **Announcements:** composer with a title counter, live preview and link check; search, grouping by day, 10 per page.
 - **Marks:**
   - Half Yearly and Final tabs, progress pills, search and 10 per page.
@@ -188,9 +198,10 @@ The list is single-column, and a conversation opens in a popup. Each person row 
 - **Results:**
   - Upcoming exams (when any), with eligibility and admit card.
   - **All report cards across the student's school life**, with PDF and image downloads.
-  - Published result sheets, and marks by class.
+  - Each exam shows its state: not published, in review, "Releases on …" or published.
+  - Published result sheets, and marks by class. Unpublished Half Yearly and Final marks are never shown, here or in Profile.
   - Exams was merged into Results, and `/student/exams` redirects there.
-- **Admit cards:** card grid with preview and PDF.
+- **Admit cards:** card grid with preview and PDF. A held card shows its release time instead.
 - **Notice Board:** search, grouping by day, 10 per page, attachments.
 - **Fee payment (Razorpay):**
   - Annual summary with a paid meter, and All / Due / Paid months.
@@ -217,7 +228,18 @@ These stay out of the UI:
 
 ## 8. Backend gaps
 
-Some client items need server changes: real deletion, non-portal staff, email, scheduled admit-card release, the result publication workflow, the attendance edit window, class-teacher-only marks on the server, admit-card subject order, roll number and photo, principal access to student user IDs, and subject teachers in student contacts. They are listed with exact endpoints in [`backend-changes-required.md`](backend-changes-required.md). Don't build UI against endpoints that don't exist yet.
+The client items that needed server changes are described in [`backend-changes-required.md`](backend-changes-required.md). On 15 December 2026 the frontend was connected to result publication, admit-card release, attendance correction, photo upload, the accountant profile, class-teacher subjects and bulk messages.
+
+Still open on the server:
+
+- `GET /student/profile` returns unpublished marks in `marksByClass`. The pages hide them, but the API must not send them.
+- `GET /student/profile` has no `profileImage`, so a student's uploaded photo doesn't show in their own portal.
+- The principal's classroom-students response still contains student passwords. The UI never shows them.
+- The principal's subject update replaces all of a subject's teachers with one.
+- A new admit card is visible to the student as soon as it is created. The admit-card page re-applies the release time after each card.
+- There is no list endpoint for result status, so the Results page makes one request per class shown.
+
+Don't build UI against endpoints that don't exist yet.
 
 ## 9. Verifying a change
 

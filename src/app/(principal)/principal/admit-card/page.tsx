@@ -11,12 +11,16 @@ import {
     useGetStudentAdmitCardPreviewQuery,
     useGetSubjectsByClassroomQuery,
     useCreateAdmitCardMutation,
+    useGetAdmitCardReleaseQuery,
+    useSetAdmitCardReleaseMutation,
     useSetExamScheduleMutation,
     useUpdateExamScheduleMutation,
     type AdmitCardPreview as AdmitCardPreviewData,
+    type AdmitCardRelease,
     type ClassroomStudent,
 } from "@/redux/api/principalApi";
 import { apiErrorMessage } from "@/lib/apiError";
+import { dateTimeText, toLocalInput } from "@/lib/dates";
 import ModalShell from "@/components/principal/ModalShell";
 import { FilterPills, Pager, StatCard, paginate } from "@/components/principal/helpers";
 
@@ -109,6 +113,46 @@ export default function AdmitCardPage() {
     const [updateExamSchedule, { isLoading: updatingSchedule }] = useUpdateExamScheduleMutation();
     const isSavingSchedule = savingSchedule || updatingSchedule;
     const [createAdmitCard] = useCreateAdmitCardMutation();
+
+    // ─── Release to students ─────────────────────────────────────
+    // The server sets a release time only on cards that already exist, and a new card is visible at once.
+    // So a time chosen before any card exists is kept here and applied as the cards are generated.
+    const [planned, setPlanned] = useState<{ key: string; releaseAt: string } | null>(null);
+    const releaseQ = useGetAdmitCardReleaseQuery(
+        { classroomId: selectedClassroomId, examType: selectedExamType || "HALF_YEARLY" },
+        { skip: !selectedClassroomId || !selectedExamType, refetchOnMountOrArgChange: true },
+    );
+    const release = releaseQ.currentData;
+    const [setAdmitCardRelease, { isLoading: savingRelease }] = useSetAdmitCardReleaseMutation();
+    const plannedReleaseAt = planned?.key === scheduleKey ? planned.releaseAt : null;
+
+    const saveRelease = async (releaseAt: string | null) => {
+        if (!selectedClassroomId || !selectedExamType || !release) return;
+        if (release.cardsIssued === 0) {
+            setPlanned(releaseAt ? { key: scheduleKey, releaseAt } : null);
+            return;
+        }
+        try {
+            const { updated } = await setAdmitCardRelease({ classroomId: selectedClassroomId, examType: selectedExamType, releaseAt }).unwrap();
+            const cards = `${updated} admit card${updated === 1 ? "" : "s"}`;
+            toast.success(releaseAt ? `Students will see ${cards} on ${dateTimeText(releaseAt)}.` : `Students can now see ${cards}.`);
+        } catch (err) {
+            toast.error(apiErrorMessage(err, "The release time wasn't saved. Try again in a moment."));
+        }
+    };
+
+    /** Puts cards just generated under the class's release time, if one is still to come. False when that failed. */
+    const holdNewCards = async () => {
+        const releaseAt = plannedReleaseAt ?? release?.releaseAt ?? null;
+        if (!selectedExamType || !releaseAt || new Date(releaseAt).getTime() <= Date.now()) return true;
+        try {
+            await setAdmitCardRelease({ classroomId: selectedClassroomId, examType: selectedExamType, releaseAt }).unwrap();
+            return true;
+        } catch {
+            return false;
+        }
+    };
+    const HOLD_FAILED = "The release time wasn't applied, so students may already see the new cards. Set it again under Release to Students.";
 
     const subjects = useMemo(() => (selectedClassroomId ? subjectsQ.data ?? [] : []), [selectedClassroomId, subjectsQ.data]);
     // Students who have left the school (deactivated) don't sit exams.
@@ -204,6 +248,8 @@ export default function AdmitCardPage() {
             const blob = await createAdmitCard({ studentId: student.id, examType: selectedExamType }).unwrap();
             saveBlob(blob, pdfName(student, selectedExamType));
             toast.success(`Admit card for ${student.fullName} downloaded.`);
+            if (!(await holdNewCards())) toast.error(HOLD_FAILED, { duration: 8000 });
+            releaseQ.refetch();
         } catch (err) {
             toast.error(apiErrorMessage(err, `The admit card for ${student.fullName} wasn't downloaded. Try again in a moment.`));
         } finally {
@@ -251,6 +297,7 @@ export default function AdmitCardPage() {
         setGenerating(true);
         setBulk({ done: 0, total: chosen.length });
         const failed: ClassroomStudent[] = [];
+        let held = true;
         for (const [i, student] of chosen.entries()) {
             try {
                 const blob = await createAdmitCard({
@@ -259,6 +306,8 @@ export default function AdmitCardPage() {
                 }).unwrap();
                 // Trigger a browser download for this PDF
                 saveBlob(blob, pdfName(student, selectedExamType));
+                // After every card, so none stays visible while the rest are still being made.
+                held = await holdNewCards();
             } catch {
                 failed.push(student);
             }
@@ -266,6 +315,8 @@ export default function AdmitCardPage() {
         }
         setGenerating(false);
         setBulk(null);
+        if (!held) toast.error(HOLD_FAILED, { duration: 8000 });
+        releaseQ.refetch();
 
         const successCount = chosen.length - failed.length;
         if (failed.length === 0) {
@@ -495,6 +546,20 @@ export default function AdmitCardPage() {
                         </div>
                     )}
 
+                    {/* Release to students */}
+                    {selectedClassroomId && selectedExamType && (
+                        <ReleaseBox
+                            key={scheduleKey}
+                            release={release}
+                            isError={releaseQ.isError}
+                            onRetry={() => releaseQ.refetch()}
+                            plannedReleaseAt={plannedReleaseAt}
+                            saving={savingRelease}
+                            disabled={busy}
+                            onSave={saveRelease}
+                        />
+                    )}
+
                     {/* Student Selection */}
                     {selectedClassroomId && (
                         <div className="border border-gray-200 rounded-lg p-4">
@@ -560,7 +625,7 @@ export default function AdmitCardPage() {
                                     <button onClick={() => { setSearch(""); setEligibility("all"); setPage(1); }} className="mt-3 text-sm font-semibold text-purple-600 hover:underline">Show all students</button>
                                 </div>
                             ) : (
-                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                                <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-3">
                                     {pageRows.map((student) => {
                                         const eligible = student.examEligibility === true;
                                         return (
@@ -598,7 +663,7 @@ export default function AdmitCardPage() {
                                                 </div>
                                             </label>
                                             {eligible ? (
-                                            <div className="mt-2 flex gap-2 pl-7">
+                                            <div className="mt-2 flex flex-wrap gap-2 pl-7">
                                                 <button
                                                     type="button"
                                                     onClick={() => setPreviewStudent(student)}
@@ -697,6 +762,89 @@ export default function AdmitCardPage() {
                     onDownload={() => downloadOne(previewStudent)}
                     onClose={() => setPreviewStudent(null)}
                 />
+            )}
+        </div>
+    );
+}
+
+// ─── Release to students ──────────────────────────────────────────────
+
+function ReleaseBox({ release, isError, onRetry, plannedReleaseAt, saving, disabled, onSave }: {
+    release: AdmitCardRelease | undefined;
+    isError: boolean;
+    onRetry: () => void;
+    plannedReleaseAt: string | null;
+    saving: boolean;
+    disabled: boolean;
+    onSave: (releaseAt: string | null) => void;
+}) {
+    const [time, setTime] = useState("");
+    const [issue, setIssue] = useState<string | null>(null);
+
+    const save = () => {
+        const d = new Date(time);
+        if (!time || Number.isNaN(d.getTime())) { setIssue("Choose a date and time first."); return; }
+        if (d.getTime() <= Date.now()) { setIssue("That time has passed. Choose a later one, or release the cards now."); return; }
+        onSave(d.toISOString());
+        setTime("");
+    };
+
+    const n = release?.cardsIssued ?? 0;
+    const cards = `${n} admit card${n === 1 ? "" : "s"}`;
+    const waiting = release ? n - release.releasedCards : 0;
+    const status = !release ? "" : n === 0
+        ? plannedReleaseAt
+            ? <>Cards you generate now will be released on <strong className="text-gray-800">{dateTimeText(plannedReleaseAt)}</strong>.</>
+            : "No admit cards generated yet. Students see a card as soon as it is generated, unless you set a release time first."
+        : waiting === 0
+            ? <>{cards} generated. Students can see {n === 1 ? "it" : "all of them"}. Set a later time to hide {n === 1 ? "it" : "them"} until then.</>
+            : release.mixed
+                ? <>{cards} generated. Students can see {release.releasedCards}; the other {waiting} {waiting === 1 ? "is" : "are"} waiting for a later time. Set one time here to use it for every card.</>
+                : <>{cards} generated. Students will see {n === 1 ? "it" : "them"} on <strong className="text-gray-800">{release.releaseAt ? dateTimeText(release.releaseAt) : "the chosen date"}</strong>. Cards you add before then are held until the same time.</>;
+
+    return (
+        <div className="border border-gray-200 rounded-lg p-4">
+            <h3 className="text-lg font-semibold text-gray-800">Release to Students</h3>
+            {isError ? (
+                <p className="mt-1 text-sm text-gray-600">The release time didn&apos;t load. <button onClick={onRetry} className="min-h-10 font-semibold text-purple-600 hover:underline">Try again</button></p>
+            ) : !release ? (
+                <div className="mt-2 flex items-center space-x-2 text-gray-500"><Loader2 size={16} className="motion-safe:animate-spin" /><span className="text-sm">Loading release time...</span></div>
+            ) : (
+                <>
+                    <p className="mt-1 text-sm text-gray-600" aria-live="polite">{status}</p>
+                    <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
+                        <label className="block text-sm font-medium text-gray-700">
+                            {waiting > 0 || plannedReleaseAt ? "New release date and time" : "Release date and time"}
+                            <input
+                                type="datetime-local"
+                                min={toLocalInput(new Date())}
+                                value={time}
+                                onChange={(e) => { setTime(e.target.value); setIssue(null); }}
+                                disabled={saving || disabled}
+                                aria-invalid={!!issue}
+                                className="mt-1 block min-h-10 w-full rounded-lg border border-gray-200 px-3 text-sm text-gray-700 focus:border-purple-500 focus:outline-none focus:ring-2 focus:ring-purple-500 sm:w-64"
+                            />
+                        </label>
+                        <button
+                            onClick={save}
+                            disabled={saving || disabled || !time}
+                            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-purple-600 px-5 text-sm font-medium text-white transition-colors hover:bg-purple-700 disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-500"
+                        >
+                            {saving && <Loader2 size={16} className="motion-safe:animate-spin" />}
+                            Set release time
+                        </button>
+                        {(waiting > 0 || plannedReleaseAt) && (
+                            <button
+                                onClick={() => onSave(null)}
+                                disabled={saving || disabled}
+                                className="min-h-10 rounded-lg border border-purple-300 px-5 text-sm font-medium text-purple-600 transition-colors hover:bg-purple-50 disabled:opacity-50"
+                            >
+                                {n === 0 ? "Clear release time" : "Release now"}
+                            </button>
+                        )}
+                    </div>
+                    {issue && <p role="alert" className="mt-2 text-sm text-red-600">{issue}</p>}
+                </>
             )}
         </div>
     );

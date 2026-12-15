@@ -231,7 +231,7 @@ export default function AnalysisPage() {
             ) : currentPL ? (
                 <>
                     {/* Summary Cards */}
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                         {/* Total Income */}
                         <div className="bg-white rounded-xl shadow-md p-6 border-l-4 border-green-500">
                             <div className="flex items-center justify-between mb-4">
@@ -245,7 +245,7 @@ export default function AnalysisPage() {
                                 )}
                             </div>
                             <p className="text-gray-600 text-sm font-medium">Total Income</p>
-                            <h2 className="text-3xl font-bold mt-2 text-gray-800">
+                            <h2 className="text-3xl lg:text-2xl xl:text-3xl font-bold mt-2 text-gray-800">
                                 {inr(currentPL.totalIncome)}
                             </h2>
                             <p className="text-gray-500 text-xs mt-2">{incomeChange ? incomeChange.sentence : "vs previous month"}</p>
@@ -264,7 +264,7 @@ export default function AnalysisPage() {
                                 )}
                             </div>
                             <p className="text-gray-600 text-sm font-medium">Total Expenses</p>
-                            <h2 className="text-3xl font-bold mt-2 text-gray-800">
+                            <h2 className="text-3xl lg:text-2xl xl:text-3xl font-bold mt-2 text-gray-800">
                                 {inr(currentPL.totalExpenses)}
                             </h2>
                             <p className="text-gray-500 text-xs mt-2">{expenseChange ? expenseChange.sentence : "vs previous month"}</p>
@@ -283,7 +283,7 @@ export default function AnalysisPage() {
                                 )}
                             </div>
                             <p className="text-gray-600 text-sm font-medium">Net Balance (P&L)</p>
-                            <h2 className={`text-3xl font-bold mt-2 ${currentPL.netBalance >= 0 ? 'text-blue-600' : 'text-amber-600'}`}>
+                            <h2 className={`text-3xl lg:text-2xl xl:text-3xl font-bold mt-2 ${currentPL.netBalance >= 0 ? 'text-blue-600' : 'text-amber-600'}`}>
                                 {inr(currentPL.netBalance)}
                             </h2>
                             <p className="text-gray-500 text-xs mt-2">
