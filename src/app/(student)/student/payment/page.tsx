@@ -255,7 +255,8 @@ export default function PaymentPage() {
                                             {earlierUnpaid.length > 0 && <p className="mt-0.5 text-xs text-slate-500">Also selects {earlierUnpaid.map((month) => MONTHS[month - 1]).join(", ")}, because months are paid in order.</p>}
                                         </div>
                                         <div className="flex flex-wrap items-center justify-end gap-3">
-                                            <strong className="text-slate-900">{money(fee.totalAmount)}</strong>
+                                            {/* totalAmount is what is still owed (0 once paid), so a paid month shows what was received. */}
+                                            <strong className="text-slate-900">{money(fee.isPaid ? fee.paidAmount : fee.totalAmount)}</strong>
                                             {fee.isPaid && fee.paymentId && <PaidReceiptActions fee={fee} year={year} />}
                                         </div>
                                     </div>
@@ -265,6 +266,7 @@ export default function PaymentPage() {
                                         <Detail label="Penalty" value={fee.penalty} tone={fee.penalty ? "text-red-600" : undefined} />
                                         <Detail label="Other fees" value={fee.otherFees} />
                                     </div>
+                                    {fee.isPaid && (fee.annualPaid ?? 0) > 0 && <p className="mt-3 text-sm text-slate-600">The amount paid includes {money(fee.annualPaid ?? 0)} towards annual fees.</p>}
                                     {active && !fee.annualContributionRequired && annual && annual.remaining > 0 && !annual.isOverdue && <label className="mt-4 block text-sm font-medium text-slate-700">
                                         Annual-fee installment <span className="font-normal text-slate-500">(remaining: {money(remainingAfterSelection)})</span>
                                         <input min="0" max={annual.remaining} step="0.01" type="number" value={annualContributions[fee.month] ?? ""} onChange={(event) => setAnnualContributions((current) => ({ ...current, [fee.month]: Number(event.target.value) }))} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2" placeholder="0" />

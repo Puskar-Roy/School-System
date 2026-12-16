@@ -171,16 +171,17 @@ export default function StudentHomePage() {
                                 <div aria-hidden="true" className="h-9 w-28 rounded bg-slate-100 animate-pulse" />
                             ) : feesQ.isError ? (
                                 <p className="text-sm text-slate-500">Fees couldn&apos;t be loaded. Open Fee Payment to try again.</p>
-                            ) : !thisMonth || thisMonth.totalAmount === 0 ? (
-                                <p className="text-sm text-slate-600">No fees have been set for {monthName} yet.</p>
-                            ) : thisMonth.isPaid ? (
+                            ) : thisMonth?.isPaid ? (
+                                // Checked first: totalAmount is what is still owed, so it is 0 once the month is paid.
                                 <>
-                                    <p className="text-3xl font-bold text-slate-800">{rupees(thisMonth.paidAmount || thisMonth.totalAmount)}</p>
+                                    <p className="text-3xl font-bold text-slate-800">{rupees(thisMonth.paidAmount)}</p>
                                     <p className="mt-1 inline-flex items-center gap-1.5 text-sm font-medium text-emerald-700">
                                         <CheckCircle size={16} />
                                         Paid{thisMonth.paidAt ? ` on ${shortDate(thisMonth.paidAt)}` : ""}
                                     </p>
                                 </>
+                            ) : !thisMonth || thisMonth.totalAmount === 0 ? (
+                                <p className="text-sm text-slate-600">No fees have been set for {monthName} yet.</p>
                             ) : (
                                 <>
                                     <p className="text-3xl font-bold text-slate-800">{rupees(thisMonth.totalAmount)}</p>

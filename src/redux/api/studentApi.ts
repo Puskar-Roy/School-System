@@ -144,9 +144,12 @@ export interface MonthlyFeeRecord {
   otherFees: number;
   penalty: number;
   discount: number;
+  /** What is still owed on the month: 0 once it is paid. */
   totalAmount: number;
   isPaid: boolean;
+  /** Everything received for the month, including any annual-fee instalment (annualPaid). */
   paidAmount: number;
+  annualPaid?: number;
   paidAt: string | null;
   receiptUrl: string | null;
   paymentId: string | null;
