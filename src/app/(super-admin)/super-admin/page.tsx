@@ -8,7 +8,8 @@ import Link from "next/link";
 const inr = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
 
 // What each figure really is (see GET /super-admin/dashboard-kpis):
-// - totalStudents / totalTeachers count every record, active or not;
+// - totalStudents / totalTeachers count active accounts only, so the cards count the user list instead,
+//   which has everyone, active or not, and matches the totals in User Management;
 // - "administrativeStaff" only counts accountants, so the card counts principals + accountants from the user list instead,
 //   matching the Administrative Staff tab in User Management;
 // - "activeNotices" is every notice on the board;
@@ -22,6 +23,8 @@ export default function SuperAdminDashboard() {
     const usersQ = useGetAllUsersQuery();
     const plQ = useGetProfitAndLossQuery({ month: now.getMonth() + 1, year });
     const noData = isLoading || isError;
+    const totalStudents = usersQ.data?.students.length;
+    const totalTeachers = usersQ.data?.teachers.length;
     const adminStaff = usersQ.data ? usersQ.data.principals.length + usersQ.data.staff.filter((u) => u.role === "ACCOUNTANT").length : null;
 
     return (
@@ -54,7 +57,7 @@ export default function SuperAdminDashboard() {
                     </div>
                     <p className="text-gray-600 text-sm font-medium">Total Students</p>
                     <h2 className="text-3xl font-bold mt-2 text-gray-800">
-                        {noData ? "—" : (kpis?.totalStudents ?? 0).toLocaleString("en-IN")}
+                        {totalStudents?.toLocaleString("en-IN") ?? "—"}
                     </h2>
                     <p className="text-gray-500 text-xs mt-2">All student records, active and inactive</p>
                 </div>
@@ -68,7 +71,7 @@ export default function SuperAdminDashboard() {
                     </div>
                     <p className="text-gray-600 text-sm font-medium">Total Teachers</p>
                     <h2 className="text-3xl font-bold mt-2 text-gray-800">
-                        {noData ? "—" : kpis?.totalTeachers ?? 0}
+                        {totalTeachers?.toLocaleString("en-IN") ?? "—"}
                     </h2>
                     <p className="text-gray-500 text-xs mt-2">All teacher records, active and inactive</p>
                 </div>
