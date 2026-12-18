@@ -28,10 +28,11 @@ const ALLOWED_TYPES = new Set([
 ]);
 const ACCEPT = ".jpg,.jpeg,.png,.gif,.webp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv";
 
-export type Accent = "rose" | "purple" | "emerald" | "sky" | "yellow";
+export type Accent = "blue" | "rose" | "purple" | "emerald" | "sky" | "yellow";
 
 // Literal class strings so Tailwind keeps them.
 const RING: Record<Accent, string> = {
+    blue: "focus-visible:ring-blue-500",
     rose: "focus-visible:ring-rose-500",
     purple: "focus-visible:ring-purple-500",
     emerald: "focus-visible:ring-emerald-500",
@@ -39,6 +40,7 @@ const RING: Record<Accent, string> = {
     yellow: "focus-visible:ring-yellow-500",
 };
 const ATTACH_HOVER: Record<Accent, string> = {
+    blue: "hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700",
     rose: "hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700",
     purple: "hover:border-purple-300 hover:bg-purple-50 hover:text-purple-700",
     emerald: "hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700",

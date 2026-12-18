@@ -1,8 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { motion, useReducedMotion } from "framer-motion";
-import { Search, Plus, Trash2, UserPlus, X, Eye, EyeOff, User, Briefcase, CheckCircle2, Edit2, Key, AlertCircle } from "lucide-react";
+import { Users, Search, Plus, Trash2, UserPlus, X, Eye, EyeOff, User, Briefcase, CheckCircle2, Edit2, Key, AlertCircle } from "lucide-react";
 import toast from 'react-hot-toast';
 import {
     useGetAllUsersQuery,
@@ -10,10 +9,12 @@ import {
     useDeleteUserMutation,
     useUpdateUserMutation,
     useChangeUserPasswordMutation,
+    useUploadUserPhotoMutation,
     UserSummary,
     type UpdateUserPayload,
 } from "@/redux/api/superAdminApi";
 import { Tooltip } from "@/components/ui/tooltip";
+import PhotoUpload from "@/components/PhotoUpload";
 import { apiErrorMessage } from "@/lib/apiError";
 import { aadhaarIssue, emailIssue, passwordIssue, phoneIssue } from "@/lib/validation";
 
@@ -82,10 +83,30 @@ const emptyForm: NewUserForm = {
     employmentType: 'Permanent',
 };
 
+// Staff = non-teaching staff (STAFF records); Administrative Staff = principals and accountants.
 const TAB_ROLE_MAP: Record<string, Role[]> = {
     Teachers: ['TEACHER'],
-    Staff: ['PRINCIPAL', 'ACCOUNTANT', 'STAFF'],
+    Staff: ['STAFF'],
+    'Administrative Staff': ['PRINCIPAL', 'ACCOUNTANT'],
 };
+
+const TABS = ["Teachers", "Staff", "Students", "Administrative Staff"] as const;
+type Tab = (typeof TABS)[number];
+const tabSlug = (tab: Tab) => (tab === "Administrative Staff" ? "admin" : tab.toLowerCase());
+
+// GET /super-admin/users sends no creation date and sorts by name. Record ids are cuids, whose leading
+// characters encode the creation time, so sorting by id (descending) puts the newest accounts first.
+const CUID = /^c[a-z0-9]{20,}$/;
+const newestFirst = (list: UserSummary[]) =>
+    list.length > 0 && list.every((u) => CUID.test(u.userId)) ? [...list].sort((a, b) => b.userId.localeCompare(a.userId)) : list;
+
+// Non-teaching staff never sign in, but the API still insists on a password, so a long random one is
+// generated here and never shown, stored in the page or sent to anyone.
+function unusablePassword() {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(36).padStart(2, "0")).join("") + "Aa1!";
+}
 
 // Page numbers to render: first, last, and a window around the current page,
 // with 'gap' markers where pages are skipped. Keeps the width constant (max 7 slots).
@@ -97,12 +118,14 @@ function getPageItems(current: number, total: number): (number | 'gap')[] {
 }
 
 export default function UserManagementPage() {
-    // Dashboard links open a specific tab via ?tab=students|teachers|staff.
+    // ?tab=teachers|staff|students|admin opens a specific tab.
     // Safe to read window here: the super-admin layout only renders children client-side, after its auth check.
-    const [selectedTab, setSelectedTab] = useState<"Teachers" | "Staff" | "Students">(() => {
+    const [selectedTab, setSelectedTab] = useState<Tab>(() => {
         const tab = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("tab") : null;
-        return (["Teachers", "Staff", "Students"] as const).find((t) => t.toLowerCase() === tab?.toLowerCase()) ?? "Teachers";
+        return TABS.find((t) => tabSlug(t) === tab?.toLowerCase()) ?? "Teachers";
     });
+    // true while the Add dialog is creating a non-teaching staff record (no portal login).
+    const [staffMode, setStaffMode] = useState(false);
     const [searchQuery, setSearchQuery] = useState("");
     const [showAddModal, setShowAddModal] = useState(false);
     const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -116,7 +139,6 @@ export default function UserManagementPage() {
     const [currentPage, setCurrentPage] = useState(1);
     const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set());
     const [togglingId, setTogglingId] = useState<string | null>(null);
-    const reduceMotion = useReducedMotion();
     const [editForm, setEditForm] = useState({
         fullName: '',
         email: '',
@@ -147,24 +169,24 @@ export default function UserManagementPage() {
     const [pendingPrincipalActivation, setPendingPrincipalActivation] = useState<{ userId: string; userName: string; action: 'activate' | 'add' } | null>(null);
     const ITEMS_PER_PAGE = 10;
 
-    const { data: allUsers, isLoading, refetch } = useGetAllUsersQuery();
+    const { data: allUsers, isLoading, isError, refetch } = useGetAllUsersQuery();
     const [addUser, { isLoading: isAdding }] = useAddUserMutation();
     const [deleteUser, { isLoading: isDeleting }] = useDeleteUserMutation();
     const [updateUser, { isLoading: isUpdating }] = useUpdateUserMutation();
     const [changePassword, { isLoading: isChangingPassword }] = useChangeUserPasswordMutation();
+    const [uploadPhoto] = useUploadUserPhotoMutation();
 
-    const getTabUsers = (): UserSummary[] => {
+    const usersFor = (tab: Tab): UserSummary[] => {
         if (!allUsers) return [];
-        if (selectedTab === 'Students') {
-            return allUsers.students;
-        }
-        const roles = TAB_ROLE_MAP[selectedTab];
+        if (tab === 'Students') return allUsers.students;
+        const roles = TAB_ROLE_MAP[tab];
         return [
             ...allUsers.teachers.filter((u) => roles.includes(u.role as Role)),
             ...allUsers.staff.filter((u) => roles.includes(u.role as Role)),
             ...allUsers.principals.filter((u) => roles.includes(u.role as Role)),
         ];
     };
+    const getTabUsers = (): UserSummary[] => newestFirst(usersFor(selectedTab));
 
     const allTabUsers = getTabUsers();
     const q = searchQuery.trim().toLowerCase();
@@ -179,13 +201,29 @@ export default function UserManagementPage() {
         currentPage * ITEMS_PER_PAGE
     );
 
+    // Non-teaching staff: no password is typed or shown (see unusablePassword).
+    const payloadFor = (form: NewUserForm) => (staffMode ? { ...form, role: 'STAFF' as const, password: unusablePassword() } : form);
+
+    const openAdd = (nonTeaching: boolean) => {
+        setStaffMode(nonTeaching);
+        setNewUser(nonTeaching ? { ...emptyForm, role: 'STAFF' } : emptyForm);
+        setShowPassword(false);
+        setShowAddModal(true);
+    };
+    const closeAdd = () => {
+        setShowAddModal(false);
+        setNewUser(emptyForm);
+        setShowPassword(false);
+        setStaffMode(false);
+    };
+
     const handleAddUser = async () => {
         // Field checks first — the dialog submits via a button click, so native
         // form validation never runs and the server accepts anything (§1.3 of the QA audit).
         const issues: Array<[field: string, issue: string | null]> = [
             ["Full Name", newUser.fullName.trim() ? null : "Enter the person's full name."],
             ["Email", emailIssue(newUser.email)],
-            ["Password", passwordIssue(newUser.password)],
+            ["Password", staffMode ? null : passwordIssue(newUser.password)],
             ["Primary Contact", phoneIssue(newUser.primaryContact)],
             ["Secondary / Emergency Contact", phoneIssue(newUser.secondaryContact)],
             ["Aadhar No.", aadhaarIssue(newUser.aadharNo)],
@@ -225,10 +263,10 @@ export default function UserManagementPage() {
         }
 
         try {
-            await addUser(newUser as unknown as Parameters<typeof addUser>[0]).unwrap();
-            setShowAddModal(false);
-            setNewUser(emptyForm);
-            toast.success("User added successfully!");
+            await addUser(payloadFor(newUser) as unknown as Parameters<typeof addUser>[0]).unwrap();
+            const added = staffMode ? "Non-teaching staff record added" : "User added successfully!";
+            closeAdd();
+            toast.success(added);
             refetch();
         } catch (err) {
             toast.error(apiErrorMessage(err, "User not added. The email may already be in use."));
@@ -237,10 +275,9 @@ export default function UserManagementPage() {
 
     const confirmPrincipalAdd = async () => {
         try {
-            await addUser(newUser as unknown as Parameters<typeof addUser>[0]).unwrap();
-            setShowAddModal(false);
+            await addUser(payloadFor(newUser) as unknown as Parameters<typeof addUser>[0]).unwrap();
+            closeAdd();
             setShowPrincipalWarningModal(false);
-            setNewUser(emptyForm);
             toast.success("Principal added successfully! The previous principal has been deactivated.");
             refetch();
         } catch (err) {
@@ -254,10 +291,10 @@ export default function UserManagementPage() {
             await deleteUser(selectedUser.userId).unwrap();
             setShowDeleteModal(false);
             setSelectedUser(null);
-            toast.success("User deactivated successfully!");
+            toast.success(`${selectedUser.fullName} deleted. The record is kept as inactive.`);
             refetch();
         } catch (err) {
-            toast.error(apiErrorMessage(err, "User not deactivated. Check your connection and try again."));
+            toast.error(apiErrorMessage(err, "User not deleted. Try again."));
         }
     };
 
@@ -402,23 +439,27 @@ export default function UserManagementPage() {
     };
 
     const roleLabel = (role: string) =>
-        ({ TEACHER: 'Teacher', PRINCIPAL: 'Principal', ACCOUNTANT: 'Accountant', STAFF: 'Staff', STUDENT: 'Student' }[role] ?? role);
+        ({ TEACHER: 'Teacher', PRINCIPAL: 'Principal', ACCOUNTANT: 'Accountant', STAFF: 'Non-teaching staff', STUDENT: 'Student' }[role] ?? role);
 
-    const TABS = ["Teachers", "Staff", "Students"] as const;
-    const countFor = (tab: (typeof TABS)[number]) => {
-        if (!allUsers) return null;
-        if (tab === 'Students') return allUsers.students.length;
-        const roles = TAB_ROLE_MAP[tab];
-        return [...allUsers.teachers, ...allUsers.staff, ...allUsers.principals].filter((u) => roles.includes(u.role as Role)).length;
+    const roleBadge = (role: string) => {
+        const styles: Record<string, string> = {
+            TEACHER: 'bg-emerald-100 text-emerald-700',
+            PRINCIPAL: 'bg-purple-100 text-purple-700',
+            ACCOUNTANT: 'bg-amber-100 text-amber-700',
+            STAFF: 'bg-gray-100 text-gray-700',
+        };
+        return `px-2.5 py-0.5 rounded-full text-xs font-semibold ${styles[role] ?? 'bg-gray-100 text-gray-700'}`;
     };
-    const totalAccounts = TABS.reduce((sum, t) => sum + (countFor(t) ?? 0), 0);
 
-    const switchTab = (tab: (typeof TABS)[number]) => {
+    // How many people each tab holds, so the tab itself tells you before it is opened.
+    const countFor = (tab: Tab) => (allUsers ? usersFor(tab).length : null);
+
+    const switchTab = (tab: Tab) => {
         setSelectedTab(tab);
         setSearchQuery("");
         setCurrentPage(1);
         // Keep the tab in the URL so a reload (or a shared link) opens the same list.
-        window.history.replaceState(null, "", `?tab=${tab.toLowerCase()}`);
+        window.history.replaceState(null, "", `?tab=${tabSlug(tab)}`);
     };
 
     const toggleReveal = (id: string) =>
@@ -428,29 +469,26 @@ export default function UserManagementPage() {
             return next;
         });
 
-    const handleStatusSwitch = async (user: UserSummary) => {
-        if (!user.isActive) {
-            handleToggleUserStatus(user);
-            return;
-        }
+    // Deactivating takes effect straight away, so the toast offers an Undo.
+    const handleDeactivate = async (user: UserSummary) => {
         setTogglingId(user.userId);
         try {
             await updateUser({ userId: user.userId, data: { isActive: false } }).unwrap();
             refetch();
             toast(
                 (t) => (
-                    <span className="flex items-center gap-4 text-sm text-gray-800">
-                        {user.fullName} deactivated.
+                    <span className="flex w-full items-center justify-between gap-3 text-sm text-gray-800">
+                        <span className="min-w-0">{user.fullName} deactivated.</span>
                         <button
                             type="button"
                             onClick={() => { toast.dismiss(t.id); handleToggleUserStatus({ ...user, isActive: false }); }}
-                            className="font-semibold text-rose-700 hover:text-rose-800 hover:underline underline-offset-4"
+                            className="shrink-0 min-h-10 rounded-lg border border-rose-200 bg-rose-50 px-3 font-semibold text-rose-700 hover:bg-rose-100"
                         >
                             Undo
                         </button>
                     </span>
                 ),
-                { duration: 6000 }
+                { duration: 6000, style: { borderLeft: "4px solid #e11d48" } }
             );
         } catch (err) {
             toast.error(apiErrorMessage(err, `Couldn't deactivate ${user.fullName}. Try again.`));
@@ -459,373 +497,424 @@ export default function UserManagementPage() {
         }
     };
 
-    const isStudents = selectedTab === 'Students';
-    const isStaff = selectedTab === 'Staff';
-    const colCount = isStudents ? 6 : isStaff ? 6 : 5;
-    const singular = { Teachers: 'teacher', Staff: 'staff member', Students: 'student' }[selectedTab];
+    // Non-teaching staff have no portal login, so no password or password actions are shown for them.
+    const hasLogin = (user: UserSummary) => user.role !== 'STAFF';
 
-    const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500";
-    const iconBtn = `inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 active:scale-95 motion-safe:transition ${focusRing}`;
-    const th = "px-6 py-3 text-left text-xs font-medium text-gray-500 whitespace-nowrap";
-    const pageBtn = `h-9 px-3 text-sm font-medium rounded-lg border border-gray-300 bg-white text-gray-700 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 active:scale-[0.97] ${focusRing} focus-visible:ring-offset-1 disabled:border-gray-200 disabled:bg-gray-50 disabled:text-gray-400 disabled:hover:bg-gray-50 disabled:hover:text-gray-400 disabled:active:scale-100 disabled:cursor-not-allowed motion-safe:transition`;
-
-    const initials = (name: string) =>
-        name.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]?.toUpperCase()).join("");
-
-    const passwordControl = (user: UserSummary) => {
+    // Passwords are masked until the eye is pressed.
+    const passwordCell = (user: UserSummary) => {
+        if (!hasLogin(user)) return <span className="text-xs text-gray-500">No portal login</span>;
+        if (!user.password) return <span className="text-gray-500">-</span>;
         const revealed = revealedIds.has(user.id);
-        return user.password ? (
+        return (
             <div className="flex items-center gap-1">
-                <span className={`min-w-[7.5rem] text-sm tabular-nums ${revealed ? "text-gray-900" : "text-gray-500 tracking-widest"}`}>
+                <code className="text-xs bg-gray-100 text-gray-700 px-2 py-1 rounded font-mono break-all">
                     {revealed ? user.password : "••••••••"}
-                </span>
-                <Tooltip content={revealed ? "Hide password" : "Show password"} side="top">
-                    <button
-                        type="button"
-                        onClick={() => toggleReveal(user.id)}
-                        aria-label={`${revealed ? "Hide" : "Show"} password for ${user.fullName}`}
-                        aria-pressed={revealed}
-                        className={iconBtn}
-                    >
-                        {revealed ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
-                    </button>
-                </Tooltip>
+                </code>
+                <button
+                    type="button"
+                    onClick={() => toggleReveal(user.id)}
+                    aria-label={`${revealed ? "Hide" : "Show"} password for ${user.fullName}`}
+                    aria-pressed={revealed}
+                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center text-gray-500 hover:text-gray-700 rounded transition-colors"
+                >
+                    {revealed ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
             </div>
-        ) : (
-            <span className="text-sm text-gray-500">—</span>
-        )
+        );
     };
 
-    const statusSwitch = (user: UserSummary) => (
-        <button
-            type="button"
-            role="switch"
-            aria-checked={user.isActive}
-            aria-label={`Account active for ${user.fullName}`}
-            disabled={togglingId === user.userId}
-            onClick={() => handleStatusSwitch(user)}
-            className={`group inline-flex items-center gap-2.5 rounded-full disabled:cursor-wait ${focusRing} focus-visible:ring-offset-2`}
-        >
-            <span className={`relative inline-flex h-5 w-9 shrink-0 rounded-full group-disabled:opacity-60 motion-safe:transition-colors motion-safe:duration-200 ${user.isActive ? "bg-emerald-600 group-hover:bg-emerald-700" : "bg-gray-300 group-hover:bg-gray-400"}`}>
-                <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm motion-safe:transition-transform motion-safe:duration-200 ${user.isActive ? "translate-x-4" : "translate-x-0"}`} />
-            </span>
-            <span className={`text-sm ${user.isActive ? "text-gray-900" : "text-gray-500"}`}>
-                {togglingId === user.userId ? "Saving…" : user.isActive ? "Active" : "Inactive"}
-            </span>
-        </button>
-    );
-
-    const rowActions = (user: UserSummary) => (
-        <div className="flex items-center justify-end gap-1">
-            <Tooltip content="Edit details" side="top">
-                <button type="button" onClick={() => openEditModal(user)} aria-label={`Edit ${user.fullName}`} className={iconBtn}>
-                    <Edit2 size={15} aria-hidden="true" />
-                </button>
-            </Tooltip>
-            <Tooltip content="Change password" side="top">
-                <button type="button" onClick={() => openPasswordModal(user)} aria-label={`Change password for ${user.fullName}`} className={iconBtn}>
-                    <Key size={15} aria-hidden="true" />
-                </button>
-            </Tooltip>
+    const avatar = (user: UserSummary) => user.profileImage ? (
+        // eslint-disable-next-line @next/next/no-img-element -- uploaded photo, host depends on the server's storage
+        <img src={user.profileImage} alt="" className="w-10 h-10 shrink-0 rounded-full object-cover" />
+    ) : (
+        <div aria-hidden="true" className="w-10 h-10 shrink-0 rounded-full bg-rose-100 flex items-center justify-center text-rose-600 font-bold text-sm">
+            {user.fullName.charAt(0)}
         </div>
     );
 
-    const emptyState =
-        searchQuery ? (
-            <>
-                <p className="text-sm font-medium text-gray-900">No {selectedTab.toLowerCase()} match “{searchQuery}”.</p>
-                <p className="mt-1 text-sm text-gray-500">Check the spelling, or search by email or ID.</p>
-                <button
-                    type="button"
-                    onClick={() => { setSearchQuery(""); setCurrentPage(1); }}
-                    className={`mt-4 inline-flex h-9 items-center rounded-lg border border-gray-300 bg-white px-3 text-sm font-medium text-gray-700 hover:bg-gray-50 active:scale-[0.97] motion-safe:transition ${focusRing}`}
-                >
-                    Clear search
-                </button>
-            </>
-        ) : isStudents ? (
-            <>
-                <p className="text-sm font-medium text-gray-900">No students yet.</p>
-                <p className="mt-1 text-sm text-gray-500">Students appear here once their admission is approved.</p>
-            </>
-        ) : (
-            <>
-                <p className="text-sm font-medium text-gray-900">No {selectedTab.toLowerCase()} yet.</p>
-                <button
-                    type="button"
-                    onClick={() => setShowAddModal(true)}
-                    className={`mt-4 inline-flex h-9 items-center gap-2 rounded-lg bg-rose-600 px-3 text-sm font-medium text-white hover:bg-rose-700 active:scale-[0.97] motion-safe:transition ${focusRing} focus-visible:ring-offset-2`}
-                >
-                    <Plus size={16} aria-hidden="true" />
-                    Add user
-                </button>
-            </>
+    const openDelete = (user: UserSummary) => {
+        setSelectedUser(user);
+        setShowDeleteModal(true);
+    };
+
+    const statusBadge = (user: UserSummary) => (
+        <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${user.isActive ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-700"}`}>
+            {user.isActive ? 'Active' : 'Inactive'}
+        </span>
+    );
+
+    // Row actions. `large` gives phone-sized (40px) tap targets with labels.
+    const rowActions = (user: UserSummary, large = false) => {
+        const iconBtn = large
+            ? "inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border px-3 text-sm font-medium transition-colors"
+            : "inline-flex shrink-0 items-center justify-center p-1.5 rounded transition-colors";
+        return (
+            <div className={large ? "grid grid-cols-2 gap-2 sm:flex sm:flex-wrap" : "flex items-center space-x-1"}>
+                <Tooltip content="Edit User" side="top">
+                    <button
+                        onClick={() => openEditModal(user)}
+                        aria-label={large ? undefined : `Edit ${user.fullName}`}
+                        className={`${iconBtn} text-blue-600 hover:bg-blue-50 ${large ? "border-blue-200 w-full" : ""}`}
+                    >
+                        <Edit2 size={16} className="shrink-0" />
+                        {large && "Edit"}
+                    </button>
+                </Tooltip>
+                {hasLogin(user) && (
+                    <Tooltip content="Change Password" side="top">
+                        <button
+                            onClick={() => openPasswordModal(user)}
+                            aria-label={large ? undefined : `Change password for ${user.fullName}`}
+                            className={`${iconBtn} text-amber-600 hover:bg-amber-50 ${large ? "border-amber-200 w-full" : ""}`}
+                        >
+                            <Key size={16} className="shrink-0" />
+                            {large && "Password"}
+                        </button>
+                    </Tooltip>
+                )}
+                <Tooltip content={user.isActive ? "Deactivate User" : "Activate User"} side="top">
+                    <button
+                        onClick={() => (user.isActive ? handleDeactivate(user) : handleToggleUserStatus(user))}
+                        disabled={togglingId === user.userId}
+                        aria-label={`Turn ${user.isActive ? "off" : "on"} account for ${user.fullName}`}
+                        className={`${iconBtn} disabled:cursor-wait disabled:opacity-50 ${user.isActive ? 'text-gray-500 hover:bg-gray-100' : 'text-green-600 hover:bg-green-50'} ${large ? "border-gray-200 w-full" : ""}`}
+                    >
+                        <span className={large ? "text-sm font-medium" : "text-xs font-medium"}>{large ? (user.isActive ? "Turn off" : "Turn on") : user.isActive ? "Off" : "On"}</span>
+                    </button>
+                </Tooltip>
+                <Tooltip content="Delete User" side="top">
+                    <button
+                        onClick={() => openDelete(user)}
+                        aria-label={large ? undefined : `Delete ${user.fullName}`}
+                        className={`${iconBtn} text-red-600 hover:bg-red-50 ${large ? "border-red-200 w-full" : ""}`}
+                    >
+                        <Trash2 size={16} className="shrink-0" />
+                        {large && "Delete"}
+                    </button>
+                </Tooltip>
+            </div>
         );
+    };
+
+    const isStudents = selectedTab === 'Students';
+    const headCell = "px-4 xl:px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase";
+    const bodyCell = "px-4 xl:px-6 py-4 whitespace-nowrap";
+    const colSpan = isStudents ? 8 : 7;
+
+    // Page numbers are windowed so the pagination bar never outgrows a phone screen.
+    const pageItems = getPageItems(currentPage, totalPages);
+
+    const stats: { label: string; tab: Tab; border: string }[] = [
+        { label: "Teachers", tab: "Teachers", border: "border-emerald-500" },
+        { label: "Students", tab: "Students", border: "border-blue-500" },
+        { label: "Non-teaching Staff", tab: "Staff", border: "border-amber-500" },
+        { label: "Administrative Staff", tab: "Administrative Staff", border: "border-rose-500" },
+    ];
+
+    const emptyState = (
+        <>
+            <Users className="mx-auto text-gray-300 mb-2" size={48} />
+            <p className="text-gray-500 font-medium">No {selectedTab.toLowerCase()} found</p>
+            {searchQuery && (
+                <>
+                    <p className="text-gray-500 text-sm mt-1">Check the spelling, or search by email or ID.</p>
+                    <button
+                        onClick={() => { setSearchQuery(""); setCurrentPage(1); }}
+                        className="mt-4 min-h-10 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 font-medium text-sm"
+                    >
+                        Clear search
+                    </button>
+                </>
+            )}
+        </>
+    );
+
+    const errorState = (
+        <>
+            <p className="text-gray-700 font-medium">Users couldn&apos;t be loaded.</p>
+            <p className="text-gray-500 text-sm mt-1">It might be a temporary problem — try again in a moment.</p>
+            <button
+                onClick={() => refetch()}
+                className="mt-4 min-h-10 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 font-medium text-sm"
+            >
+                Try again
+            </button>
+        </>
+    );
 
     return (
-        <div className="max-w-7xl space-y-6">
-            <header className="flex flex-wrap items-end justify-between gap-4 border-b border-gray-200 pb-6">
+        <div className="space-y-6">
+            {/* Header */}
+            <div className="flex flex-wrap justify-between items-center gap-4">
                 <div>
-                    <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">User Management</h1>
-                    <p className="mt-1 text-sm text-gray-500 tabular-nums">
-                        {isLoading ? "Loading accounts…" : `${totalAccounts.toLocaleString("en-IN")} accounts across teachers, staff and students`}
-                    </p>
+                    <h1 className="text-3xl font-bold text-gray-800">User Management</h1>
+                    <p className="text-gray-500 mt-1">Manage all system users and permissions</p>
                 </div>
-                <button
-                    type="button"
-                    onClick={() => setShowAddModal(true)}
-                    className={`inline-flex h-10 items-center gap-2 rounded-lg bg-rose-600 px-4 text-sm font-medium text-white shadow-sm hover:bg-rose-700 active:scale-[0.97] motion-safe:transition ${focusRing} focus-visible:ring-offset-2`}
-                >
-                    <Plus size={18} aria-hidden="true" />
-                    Add user
-                </button>
-            </header>
+                <div className="flex flex-wrap gap-3">
+                    <button
+                        onClick={() => openAdd(true)}
+                        className="flex min-h-10 shrink-0 items-center space-x-2 whitespace-nowrap bg-white text-rose-700 border border-rose-200 px-4 py-2 rounded-lg hover:bg-rose-50 transition-colors shadow-sm font-medium"
+                    >
+                        <Plus size={20} />
+                        <span>Add Non-Teaching Staff</span>
+                    </button>
+                    <button
+                        onClick={() => openAdd(false)}
+                        className="flex min-h-10 shrink-0 items-center space-x-2 whitespace-nowrap bg-rose-600 text-white px-4 py-2 rounded-lg hover:bg-rose-700 transition-colors shadow-md hover:shadow-lg font-medium"
+                    >
+                        <Plus size={20} />
+                        <span>Add User</span>
+                    </button>
+                </div>
+            </div>
 
-            <section className="bg-white rounded-xl border border-gray-200 overflow-hidden">
-                {/* Toolbar: tabs carry the counts; search sits beside them */}
-                <div className="flex flex-col gap-3 border-b border-gray-200 px-4 sm:px-6 lg:flex-row lg:items-center lg:justify-between">
-                    <div role="tablist" aria-label="User type" className="-mb-px flex gap-6 overflow-x-auto">
-                        {TABS.map((tab) => {
-                            const active = selectedTab === tab;
-                            const count = countFor(tab);
-                            return (
-                                <button
-                                    key={tab}
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={active}
-                                    onClick={() => switchTab(tab)}
-                                    className={`relative flex shrink-0 items-center gap-2 py-4 text-sm font-medium rounded-sm motion-safe:transition-colors ${focusRing} ${active ? "text-gray-900" : "text-gray-500 hover:text-gray-800"}`}
-                                >
-                                    {tab}
-                                    <span className={`rounded-full px-2 py-0.5 text-xs tabular-nums motion-safe:transition-colors ${active ? "bg-rose-50 text-rose-700" : "bg-gray-100 text-gray-600"}`}>
-                                        {count == null ? "…" : count.toLocaleString("en-IN")}
-                                    </span>
-                                    {active && (
-                                        <motion.span
-                                            layoutId="users-tab-underline"
-                                            className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-rose-600"
-                                            transition={reduceMotion ? { duration: 0 } : { type: "spring", stiffness: 500, damping: 40 }}
-                                        />
-                                    )}
-                                </button>
-                            );
-                        })}
+            {/* Stats Cards: counted from the same lists as the tabs below */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                {stats.map((s) => (
+                    <button
+                        key={s.tab}
+                        type="button"
+                        onClick={() => switchTab(s.tab)}
+                        className={`text-left bg-white rounded-lg shadow-md p-4 border-l-4 ${s.border} transition-shadow hover:shadow-lg`}
+                    >
+                        <p className="text-sm text-gray-600 font-medium">{s.label}</p>
+                        <p className="text-2xl font-bold text-gray-800 mt-1 tabular-nums">{countFor(s.tab)?.toLocaleString("en-IN") ?? '—'}</p>
+                    </button>
+                ))}
+            </div>
+
+            {/* Main Table */}
+            <div className="bg-white rounded-xl shadow-md border-t-4 border-rose-600">
+                {/* Tabs */}
+                <div className="border-b border-gray-200">
+                    <div className="flex flex-wrap gap-x-6 px-4 sm:px-6">
+                        {TABS.map((tab) => (
+                            <button
+                                key={tab}
+                                onClick={() => switchTab(tab)}
+                                aria-current={selectedTab === tab ? "true" : undefined}
+                                className={`inline-flex min-h-10 shrink-0 items-center gap-2 py-3 sm:py-4 px-1 sm:px-2 border-b-2 font-medium text-sm transition-colors ${selectedTab === tab
+                                    ? "border-rose-600 text-rose-600" : "border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300"}`}
+                            >
+                                {tab}
+                                <span className={`px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums ${selectedTab === tab ? "bg-rose-50 text-rose-700" : "bg-gray-100 text-gray-600"}`}>
+                                    {countFor(tab)?.toLocaleString("en-IN") ?? "…"}
+                                </span>
+                            </button>
+                        ))}
                     </div>
+                </div>
 
-                    <div className="pb-3 lg:w-80 lg:pb-0"><div className="relative">
-                        <Search size={16} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" />
-                        <label htmlFor="user-search" className="sr-only">Search {selectedTab.toLowerCase()}</label>
+                {/* Search */}
+                <div className="p-4 sm:p-6 border-b border-gray-100">
+                    <div className="relative">
+                        <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" />
                         <input
-                            id="user-search"
-                            type="search"
+                            type="text"
                             value={searchQuery}
                             onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
                             onKeyDown={(e) => { if (e.key === "Escape") { setSearchQuery(""); setCurrentPage(1); } }}
-                            placeholder={isStudents ? "Search by name, email or admission no." : "Search by name, email or employee ID"}
-                            className="h-9 w-full rounded-lg border border-gray-300 bg-white pl-9 pr-9 text-sm text-gray-900 placeholder:text-gray-400 hover:border-gray-400 focus:border-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-500/30 motion-safe:transition [&::-webkit-search-cancel-button]:appearance-none"
+                            placeholder={`Search ${selectedTab.toLowerCase()}...`}
+                            aria-label={`Search ${selectedTab.toLowerCase()} by name, email or ${isStudents ? "admission number" : "employee ID"}`}
+                            className="w-full min-h-10 pl-10 pr-4 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-rose-500 focus:border-rose-500 focus:outline-none"
                         />
-                        {searchQuery && (
-                            <button
-                                type="button"
-                                onClick={() => { setSearchQuery(""); setCurrentPage(1); }}
-                                aria-label="Clear search"
-                                className={`absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 items-center justify-center rounded text-gray-500 hover:bg-gray-100 hover:text-gray-700 ${focusRing}`}
-                            >
-                                <X size={14} aria-hidden="true" />
-                            </button>
-                        )}
-                    </div></div>
+                    </div>
                 </div>
 
-                {/* Phones and tablets: one card per person instead of a cramped table */}
-                <ul className="divide-y divide-gray-100 xl:hidden">
+                {/* Phones and tablets: one entry per person */}
+                <ul className="divide-y divide-gray-200 lg:hidden">
                     {isLoading ? (
-                        Array.from({ length: 5 }, (_, i) => (
-                            <li key={i} aria-hidden="true" className="flex items-center gap-3 px-4 py-4">
-                                <span className="h-9 w-9 shrink-0 rounded-full bg-gray-100 motion-safe:animate-pulse" />
-                                <span className="flex-1 space-y-1.5">
-                                    <span className="block h-3.5 w-36 rounded bg-gray-100 motion-safe:animate-pulse" />
-                                    <span className="block h-3 w-48 rounded bg-gray-100 motion-safe:animate-pulse" />
-                                </span>
-                            </li>
-                        ))
+                        <li className="px-4 py-10 text-center text-gray-500">
+                            <div className="w-8 h-8 border-3 border-rose-500 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+                            <p>Loading users...</p>
+                        </li>
+                    ) : isError ? (
+                        <li className="px-4 py-12 text-center">{errorState}</li>
                     ) : filteredUsers.length > 0 ? (
                         paginatedUsers.map((user) => (
-                            <li key={user.id} className={`px-4 py-4 ${user.isActive ? "" : "bg-gray-50/60"}`}>
+                            <li key={user.id} className="px-4 sm:px-6 py-4">
                                 <div className="flex items-start gap-3">
-                                    <span
-                                        aria-hidden="true"
-                                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${user.isActive ? "bg-rose-50 text-rose-700" : "bg-gray-100 text-gray-500"}`}
-                                    >
-                                        {initials(user.fullName)}
-                                    </span>
+                                    {avatar(user)}
                                     <div className="min-w-0 flex-1">
-                                        <p className={`truncate text-sm font-medium ${user.isActive ? "text-gray-900" : "text-gray-500"}`}>{user.fullName}</p>
-                                        <p className="truncate text-xs text-gray-500">{user.email}</p>
-                                        <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-gray-600 tabular-nums">
-                                            {isStaff && (
-                                                <span>
-                                                    {roleLabel(user.role)}
-                                                    {user.role === 'STAFF' && user.customRole ? ` (${user.customRole})` : ""}
-                                                </span>
-                                            )}
-                                            {isStudents && user.classroom && <span>{user.classroom}</span>}
-                                            {(isStudents ? user.admissionNumber : user.employeeId) && <span className="text-gray-500">{isStudents ? user.admissionNumber : user.employeeId}</span>}
-                                        </p>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <p className="text-sm font-semibold text-gray-800 break-words">{user.fullName}</p>
+                                            {statusBadge(user)}
+                                        </div>
+                                        <p className="text-sm text-gray-600 break-all">{user.email}</p>
                                     </div>
-                                    <div className="-mr-1 shrink-0">{rowActions(user)}</div>
                                 </div>
-                                <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pl-12">
-                                    {statusSwitch(user)}
-                                    {passwordControl(user)}
-                                </div>
+                                <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                                    <div>
+                                        <dt className="text-xs font-semibold uppercase text-gray-500">Role</dt>
+                                        <dd className="mt-0.5"><span className={roleBadge(user.role)}>{roleLabel(user.role)}{user.role === 'STAFF' && user.customRole ? ` (${user.customRole})` : ''}</span></dd>
+                                    </div>
+                                    <div>
+                                        <dt className="text-xs font-semibold uppercase text-gray-500">{isStudents ? "Admission No" : "Employee ID"}</dt>
+                                        <dd className="mt-0.5 font-mono text-xs text-gray-700 break-all">{(isStudents ? user.admissionNumber : user.employeeId) || '-'}</dd>
+                                    </div>
+                                    {isStudents && (
+                                        <div>
+                                            <dt className="text-xs font-semibold uppercase text-gray-500">Class</dt>
+                                            <dd className="mt-0.5 text-gray-700">{user.classroom || '-'}</dd>
+                                        </div>
+                                    )}
+                                    <div className={isStudents ? "" : "col-span-2"}>
+                                        <dt className="text-xs font-semibold uppercase text-gray-500">Password</dt>
+                                        <dd className="mt-0.5">{passwordCell(user)}</dd>
+                                    </div>
+                                </dl>
+                                <div className="mt-3">{rowActions(user, true)}</div>
                             </li>
                         ))
                     ) : (
-                        <li className="px-4 py-14 text-center">{emptyState}</li>
+                        <li className="px-4 py-12 text-center">{emptyState}</li>
                     )}
                 </ul>
 
-                <div className="hidden overflow-x-auto xl:block">
+                {/* Table (desktop) */}
+                <div className="hidden overflow-x-auto lg:block">
                     <table className="w-full">
                         <thead className="bg-gray-50 border-b border-gray-200">
                             <tr>
-                                <th scope="col" className={th}>Name</th>
-                                {isStaff && <th scope="col" className={th}>Role</th>}
-                                <th scope="col" className={th}>{isStudents ? "Admission no." : "Employee ID"}</th>
-                                {isStudents && <th scope="col" className={th}>Class</th>}
-                                <th scope="col" className={th}>Password</th>
-                                <th scope="col" className={th}>Status</th>
-                                <th scope="col" className={th}><span className="sr-only">Actions</span></th>
+                                <th className={headCell}>Name</th>
+                                {isStudents && <th className={headCell}>Admission No</th>}
+                                {!isStudents && <th className={headCell}>Employee ID</th>}
+                                {isStudents && <th className={headCell}>Class</th>}
+                                <th className={headCell}>Email</th>
+                                <th className={headCell}>Role</th>
+                                <th className={headCell}>Password</th>
+                                <th className={headCell}>Status</th>
+                                <th className={headCell}>Actions</th>
                             </tr>
                         </thead>
-                        <tbody className="divide-y divide-gray-100">
+                        <tbody className="divide-y divide-gray-200">
                             {isLoading ? (
-                                Array.from({ length: 6 }, (_, i) => (
-                                    <tr key={i} aria-hidden="true">
-                                        <td className="px-6 py-3.5">
-                                            <div className="flex items-center gap-3">
-                                                <span className="h-9 w-9 rounded-full bg-gray-100 motion-safe:animate-pulse" />
-                                                <div className="space-y-1.5">
-                                                    <span className="block h-3.5 w-36 rounded bg-gray-100 motion-safe:animate-pulse" />
-                                                    <span className="block h-3 w-44 rounded bg-gray-100 motion-safe:animate-pulse" />
+                                <tr>
+                                    <td colSpan={colSpan} className="px-6 py-10 text-center text-gray-500">
+                                        <div className="w-8 h-8 border-3 border-rose-500 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+                                        <p>Loading users...</p>
+                                    </td>
+                                </tr>
+                            ) : isError ? (
+                                <tr>
+                                    <td colSpan={colSpan} className="px-6 py-12 text-center">{errorState}</td>
+                                </tr>
+                            ) : filteredUsers.length > 0 ? (
+                                paginatedUsers.map((user) => (
+                                    <tr key={user.id} className="hover:bg-gray-50 transition-colors">
+                                        <td className={bodyCell}>
+                                            <div className="flex items-center">
+                                                {avatar(user)}
+                                                <div className="ml-3">
+                                                    <p className="text-sm font-medium text-gray-800">{user.fullName}</p>
                                                 </div>
                                             </div>
                                         </td>
-                                        {Array.from({ length: colCount }, (_, j) => (
-                                            <td key={j} className="px-6 py-3.5"><span className="block h-3.5 w-20 rounded bg-gray-100 motion-safe:animate-pulse" /></td>
-                                        ))}
+                                        {isStudents && (
+                                            <td className={`${bodyCell} text-xs font-mono text-gray-600`}>
+                                                {user.admissionNumber || '-'}
+                                            </td>
+                                        )}
+                                        {!isStudents && (
+                                            <td className={`${bodyCell} text-xs font-mono text-gray-600`}>
+                                                {user.employeeId || '-'}
+                                            </td>
+                                        )}
+                                        {isStudents && (
+                                            <td className={`${bodyCell} text-sm text-gray-700`}>
+                                                {user.classroom || '-'}
+                                            </td>
+                                        )}
+                                        <td className={`${bodyCell} text-sm text-gray-600`}>{user.email}</td>
+                                        <td className={bodyCell}>
+                                            <span className={roleBadge(user.role)}>{roleLabel(user.role)}{user.role === 'STAFF' && user.customRole ? ` (${user.customRole})` : ''}</span>
+                                        </td>
+                                        <td className={bodyCell}>
+                                            {passwordCell(user)}
+                                        </td>
+                                        <td className={bodyCell}>
+                                            {statusBadge(user)}
+                                        </td>
+                                        <td className={`${bodyCell} text-sm`}>
+                                            {rowActions(user)}
+                                        </td>
                                     </tr>
                                 ))
-                            ) : filteredUsers.length > 0 ? (
-                                paginatedUsers.map((user) => {
-                                    return (
-                                        <tr key={user.id} className={`hover:bg-gray-50 motion-safe:transition-colors ${user.isActive ? "" : "bg-gray-50/60"}`}>
-                                            <td className="px-6 py-3 whitespace-nowrap">
-                                                <div className="flex items-center gap-3">
-                                                    <span
-                                                        aria-hidden="true"
-                                                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${user.isActive ? "bg-rose-50 text-rose-700" : "bg-gray-100 text-gray-500"}`}
-                                                    >
-                                                        {initials(user.fullName)}
-                                                    </span>
-                                                    <div className="min-w-0">
-                                                        <p className={`text-sm font-medium ${user.isActive ? "text-gray-900" : "text-gray-500"}`}>{user.fullName}</p>
-                                                        <p className="text-xs text-gray-500">{user.email}</p>
-                                                    </div>
-                                                </div>
-                                            </td>
-                                            {isStaff && (
-                                                <td className="px-6 py-3 whitespace-nowrap text-sm text-gray-700">
-                                                    {roleLabel(user.role)}
-                                                    {user.role === 'STAFF' && user.customRole && <span className="text-gray-500"> ({user.customRole})</span>}
-                                                </td>
-                                            )}
-                                            <td className="px-6 py-3 whitespace-nowrap text-sm text-gray-600 tabular-nums">
-                                                {(isStudents ? user.admissionNumber : user.employeeId) || <span className="text-gray-500">—</span>}
-                                            </td>
-                                            {isStudents && (
-                                                <td className="px-6 py-3 whitespace-nowrap text-sm text-gray-700">{user.classroom || <span className="text-gray-500">—</span>}</td>
-                                            )}
-                                            <td className="px-6 py-3 whitespace-nowrap">
-                                                {passwordControl(user)}
-                                            </td>
-                                            <td className="px-6 py-3 whitespace-nowrap">
-                                                {statusSwitch(user)}
-                                            </td>
-                                            <td className="px-6 py-3 whitespace-nowrap">
-                                                {rowActions(user)}
-                                            </td>
-                                        </tr>
-                                    );
-                                })
                             ) : (
                                 <tr>
-                                    <td colSpan={colCount + 1} className="px-6 py-14 text-center">
-                                        {emptyState}
-                                    </td>
+                                    <td colSpan={colSpan} className="px-6 py-12 text-center">{emptyState}</td>
                                 </tr>
                             )}
                         </tbody>
                     </table>
                 </div>
 
-                {!isLoading && filteredUsers.length > 0 && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 border-t border-gray-200 sm:px-6">
-                        <p className="text-sm text-gray-500 whitespace-nowrap tabular-nums">
-                            Showing <span className="font-medium text-gray-700">{(currentPage - 1) * ITEMS_PER_PAGE + 1}–{Math.min(currentPage * ITEMS_PER_PAGE, filteredUsers.length)}</span>
+                {/* Pagination */}
+                {!isLoading && !isError && filteredUsers.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-t border-gray-200">
+                        <p className="text-sm text-gray-500">
+                            Showing <span className="font-medium">{(currentPage - 1) * ITEMS_PER_PAGE + 1}</span>
+                            {" – "}
+                            <span className="font-medium">{Math.min(currentPage * ITEMS_PER_PAGE, filteredUsers.length)}</span>
                             {" of "}
-                            <span className="font-medium text-gray-700">{filteredUsers.length.toLocaleString("en-IN")}</span>
-                            {" "}{filteredUsers.length === 1 ? singular : selectedTab === 'Staff' ? 'staff' : selectedTab.toLowerCase()}
+                            <span className="font-medium">{filteredUsers.length}</span>
                         </p>
-                        {totalPages > 1 && (
-                            <nav aria-label="Pagination" className="flex flex-wrap items-center gap-1">
-                                <button type="button" onClick={() => setCurrentPage((p) => Math.max(1, p - 1))} disabled={currentPage === 1} className={pageBtn}>
-                                    Prev
+                        <div className="flex flex-wrap items-center gap-1">
+                            <button
+                                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                                disabled={currentPage === 1}
+                                className="min-h-10 px-3 py-1.5 text-sm border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                            >
+                                Prev
+                            </button>
+                            {pageItems.map((page, idx) => page === 'gap' ? (
+                                <span key={`gap-${idx}`} aria-hidden="true" className="w-10 h-10 flex items-center justify-center text-sm text-gray-500 select-none">…</span>
+                            ) : (
+                                <button
+                                    key={page}
+                                    onClick={() => setCurrentPage(page)}
+                                    aria-label={`Page ${page}`}
+                                    aria-current={currentPage === page ? 'page' : undefined}
+                                    className={`w-10 h-10 text-sm rounded-lg transition-colors ${
+                                        currentPage === page
+                                            ? 'bg-rose-600 text-white'
+                                            : 'border border-gray-200 hover:bg-gray-50'
+                                    }`}
+                                >
+                                    {page}
                                 </button>
-                                {getPageItems(currentPage, totalPages).map((page, idx) => page === 'gap' ? (
-                                    <span key={`gap-${idx}`} aria-hidden="true" className="w-9 h-9 flex items-center justify-center text-sm text-gray-500 select-none">…</span>
-                                ) : (
-                                    <button
-                                        key={page}
-                                        type="button"
-                                        onClick={() => setCurrentPage(page)}
-                                        aria-label={`Page ${page}`}
-                                        aria-current={currentPage === page ? 'page' : undefined}
-                                        className={`w-9 h-9 text-sm font-medium rounded-lg border tabular-nums active:scale-[0.95] motion-safe:transition ${focusRing} focus-visible:ring-offset-1 ${
-                                            currentPage === page
-                                                ? 'border-rose-600 bg-rose-600 text-white'
-                                                : 'border-gray-300 bg-white text-gray-700 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700'
-                                        }`}
-                                    >
-                                        {page}
-                                    </button>
-                                ))}
-                                <button type="button" onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))} disabled={currentPage === totalPages} className={pageBtn}>
-                                    Next
-                                </button>
-                            </nav>
-                        )}
+                            ))}
+                            <button
+                                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                                disabled={currentPage === totalPages}
+                                className="min-h-10 px-3 py-1.5 text-sm border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                            >
+                                Next
+                            </button>
+                        </div>
                     </div>
                 )}
-            </section>
+            </div>
 
             {/* Add User Modal */}
             {showAddModal && (
                 <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-xl shadow-2xl max-w-4xl w-full max-h-[90vh] overflow-y-auto">
-                        <div className="sticky top-0 bg-white border-b border-gray-200 p-6 flex items-center justify-between z-10">
-                            <div>
-                                <h2 className="text-2xl font-bold text-gray-800">Add New User</h2>
-                                <p className="text-sm text-gray-500 mt-1">Create a new user account. Employee ID will be auto-generated.</p>
+                    <div role="dialog" aria-modal="true" aria-labelledby="add-user-title" className="bg-white rounded-xl shadow-2xl max-w-4xl w-full flex max-h-[90dvh] flex-col overflow-hidden">
+                        <div className="shrink-0 bg-white border-b border-gray-200 p-4 sm:p-6 flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                                <h2 id="add-user-title" className="text-xl sm:text-2xl font-bold text-gray-800">{staffMode ? "Add Non-Teaching Staff" : "Add New User"}</h2>
+                                <p className="text-sm text-gray-500 mt-1">
+                                    {staffMode
+                                        ? "A staff record without a portal login. No password is set or shown. Employee ID will be auto-generated."
+                                        : "Create a new user account. Employee ID will be auto-generated."}
+                                </p>
                             </div>
-                            <button type="button" aria-label="Close" onClick={() => { setShowAddModal(false); setNewUser(emptyForm); }} className="p-2 hover:bg-gray-100 rounded-lg transition-colors">
+                            <button type="button" aria-label="Close" onClick={closeAdd} className="shrink-0 p-2 hover:bg-gray-100 rounded-lg transition-colors">
                                 <X size={24} className="text-gray-600" />
                             </button>
                         </div>
 
-                        <div className="p-6 space-y-5">
+                        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
                             {/* Common Fields — Name, Email, Password, User Type */}
                             <div className="border-b border-gray-200 pb-5">
                                 <h3 className="text-lg font-bold text-gray-800 mb-4 flex items-center gap-2">
@@ -845,6 +934,13 @@ export default function UserManagementPage() {
                                             onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
                                             className="w-full px-4 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-rose-500 focus:outline-none text-gray-900 bg-white" />
                                     </div>
+                                    {staffMode ? (
+                                        <div>
+                                            <p className="block text-sm font-semibold text-gray-700 mb-1">User Type</p>
+                                            <p className="px-4 py-2 border border-gray-200 rounded-lg bg-gray-50 text-gray-700">Non-teaching staff (no portal login)</p>
+                                        </div>
+                                    ) : (
+                                    <>
                                     <div>
                                         <label className="block text-sm font-semibold text-gray-700 mb-1">Password <span className="text-red-500">*</span></label>
                                         <div className="relative">
@@ -865,9 +961,10 @@ export default function UserManagementPage() {
                                             <option value="TEACHER">Teacher</option>
                                             <option value="PRINCIPAL">Principal</option>
                                             <option value="ACCOUNTANT">Accountant</option>
-                                            <option value="STAFF">Other Staff (Non-portal)</option>
                                         </select>
                                     </div>
+                                    </>
+                                    )}
                                     <div>
                                         <label className="block text-sm font-semibold text-gray-700 mb-1">Employee ID</label>
                                         <input type="text" value={newUser.employeeId} readOnly
@@ -1067,18 +1164,18 @@ export default function UserManagementPage() {
                             </div>
                         </div>
 
-                        <div className="sticky bottom-0 bg-gray-50 border-t border-gray-200 p-6 flex items-center justify-end space-x-3">
-                            <button onClick={() => { setShowAddModal(false); setNewUser(emptyForm); setShowPassword(false); }}
-                                className="px-6 py-2 border-2 border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 transition-colors font-medium">
+                        <div className="shrink-0 bg-gray-50 border-t border-gray-200 p-4 sm:p-6 flex flex-wrap items-center justify-end gap-3">
+                            <button onClick={closeAdd}
+                                className="min-h-10 px-6 py-2 border-2 border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 transition-colors font-medium">
                                 Cancel
                             </button>
                             <button
                                 onClick={handleAddUser}
-                                disabled={isAdding || !newUser.fullName || !newUser.email || !newUser.password || !newUser.dob || !newUser.joiningDate || (newUser.role === 'STAFF' && !newUser.customRole) || (newUser.role === 'TEACHER' && (!newUser.highestQualification || !newUser.salary)) || !newUser.officialDocNumber}
+                                disabled={isAdding || !newUser.fullName || !newUser.email || (!staffMode && !newUser.password) || !newUser.dob || !newUser.joiningDate || (newUser.role === 'STAFF' && !newUser.customRole) || (newUser.role === 'TEACHER' && (!newUser.highestQualification || !newUser.salary)) || !newUser.officialDocNumber}
                                 className="flex items-center space-x-2 px-6 py-2 bg-rose-600 text-white rounded-lg hover:bg-rose-700 disabled:opacity-50 transition-colors font-medium"
                             >
                                 <UserPlus size={18} />
-                                {isAdding ? "Adding..." : "Add User"}
+                                {isAdding ? "Adding..." : staffMode ? "Add Staff" : "Add User"}
                             </button>
                         </div>
                     </div>
@@ -1088,22 +1185,33 @@ export default function UserManagementPage() {
             {/* Edit User Modal */}
             {showEditModal && selectedUser && (
                 <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-xl shadow-2xl max-w-4xl w-full max-h-[90vh] overflow-y-auto">
-                        <div className="sticky top-0 bg-white border-b border-gray-200 p-6 flex items-center justify-between z-10">
-                            <div>
-                                <h2 className="text-2xl font-bold text-gray-800 flex items-center gap-2">
+                    <div role="dialog" aria-modal="true" aria-labelledby="edit-user-title" className="bg-white rounded-xl shadow-2xl max-w-4xl w-full flex max-h-[90dvh] flex-col overflow-hidden">
+                        <div className="shrink-0 bg-white border-b border-gray-200 p-4 sm:p-6 flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                                <h2 id="edit-user-title" className="text-xl sm:text-2xl font-bold text-gray-800 flex items-center gap-2">
                                     <Edit2 size={20} className="text-blue-600" />
                                     Edit User
                                 </h2>
                                 <p className="text-sm text-gray-500 mt-1">{roleLabel(selectedUser.role)} — {selectedUser.fullName} {selectedUser.employeeId ? `(ID: ${selectedUser.employeeId})` : ''}</p>
                             </div>
                             <button type="button" aria-label="Close" onClick={() => { setShowEditModal(false); setSelectedUser(null); }}
-                                className="p-2 hover:bg-gray-100 rounded-lg transition-colors">
+                                className="shrink-0 p-2 hover:bg-gray-100 rounded-lg transition-colors">
                                 <X size={20} className="text-gray-600" />
                             </button>
                         </div>
 
-                        <div className="p-6 space-y-5">
+                        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+                            <PhotoUpload
+                                name={selectedUser.fullName}
+                                image={selectedUser.profileImage}
+                                accent="rose"
+                                note={selectedUser.role === "STUDENT" ? "Saved as soon as you choose it. Printed on the admit card and report card." : "Saved as soon as you choose it."}
+                                onUpload={async (imageUrl) => {
+                                    const saved = await uploadPhoto({ userId: selectedUser.userId, imageUrl }).unwrap();
+                                    refetch();
+                                    return saved.imageUrl;
+                                }}
+                            />
                             <div className="border-b border-gray-200 pb-5">
                                 <h3 className="text-lg font-bold text-gray-800 mb-4">Account Details</h3>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1284,15 +1392,15 @@ export default function UserManagementPage() {
                             </div>
                         </div>
 
-                        <div className="sticky bottom-0 bg-gray-50 border-t border-gray-200 p-6 flex items-center justify-end space-x-3">
-                            <button type="button" aria-label="Close" onClick={() => { setShowEditModal(false); setSelectedUser(null); }}
-                                className="px-6 py-2 border-2 border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 transition-colors font-medium">
+                        <div className="shrink-0 bg-gray-50 border-t border-gray-200 p-4 sm:p-6 flex flex-wrap items-center justify-end gap-3">
+                            <button type="button" onClick={() => { setShowEditModal(false); setSelectedUser(null); }}
+                                className="min-h-10 px-6 py-2 border-2 border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 transition-colors font-medium">
                                 Cancel
                             </button>
                             <button
                                 onClick={handleUpdateUser}
                                 disabled={isUpdating || !editForm.fullName || !editForm.email}
-                                className="flex items-center space-x-2 px-6 py-2 bg-rose-600 text-white rounded-lg hover:bg-rose-700 disabled:opacity-50 transition-colors font-medium"
+                                className="flex items-center space-x-2 px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 transition-colors font-medium"
                             >
                                 <Edit2 size={16} />
                                 {isUpdating ? "Saving..." : "Save Changes"}
@@ -1305,10 +1413,10 @@ export default function UserManagementPage() {
             {/* Change Password Modal */}
             {showPasswordModal && selectedUser && (
                 <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-xl shadow-2xl max-w-md w-full">
-                        <div className="p-6">
+                    <div role="dialog" aria-modal="true" aria-labelledby="password-title" className="bg-white rounded-xl shadow-2xl max-w-md w-full flex max-h-[90dvh] flex-col overflow-hidden">
+                        <div className="shrink-0 px-6 pt-6">
                             <div className="flex items-center justify-between mb-6">
-                                <h2 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+                                <h2 id="password-title" className="text-xl font-bold text-gray-800 flex items-center gap-2">
                                     <Key size={20} className="text-amber-600" />
                                     Change Password
                                 </h2>
@@ -1317,6 +1425,8 @@ export default function UserManagementPage() {
                                     <X size={20} className="text-gray-600" />
                                 </button>
                             </div>
+                        </div>
+                        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
 
                             <p className="text-sm text-gray-600 mb-4">
                                 Changing password for <strong>{selectedUser.fullName}</strong>
@@ -1349,9 +1459,10 @@ export default function UserManagementPage() {
                                 </div>
                             </div>
 
-                            <div className="flex justify-end space-x-3 mt-6">
-                                <button type="button" aria-label="Close" onClick={() => { setShowPasswordModal(false); setSelectedUser(null); }}
-                                    className="px-6 py-2 border-2 border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 transition-colors font-medium">
+                        </div>
+                        <div className="shrink-0 flex flex-wrap justify-end gap-3 px-6 pb-6 pt-2">
+                                <button type="button" onClick={() => { setShowPasswordModal(false); setSelectedUser(null); }}
+                                    className="min-h-10 px-6 py-2 border-2 border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 transition-colors font-medium">
                                     Cancel
                                 </button>
                                 <button
@@ -1362,7 +1473,6 @@ export default function UserManagementPage() {
                                     <Key size={16} />
                                     {isChangingPassword ? "Changing..." : "Change Password"}
                                 </button>
-                            </div>
                         </div>
                     </div>
                 </div>
@@ -1371,10 +1481,10 @@ export default function UserManagementPage() {
             {/* Principal Activation Warning Modal */}
             {showPrincipalWarningModal && pendingPrincipalActivation && (
                 <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-xl shadow-2xl max-w-md w-full">
-                        <div className="p-6">
+                    <div role="dialog" aria-modal="true" aria-labelledby="principal-warning-title" className="bg-white rounded-xl shadow-2xl max-w-md w-full flex max-h-[90dvh] flex-col overflow-hidden">
+                        <div className="shrink-0 px-6 pt-6">
                             <div className="flex items-center justify-between mb-4">
-                                <h2 className="text-xl font-bold text-amber-700 flex items-center gap-2">
+                                <h2 id="principal-warning-title" className="text-xl font-bold text-amber-700 flex items-center gap-2">
                                     <AlertCircle size={22} className="text-amber-500" />
                                     Principal Activation Warning
                                 </h2>
@@ -1383,6 +1493,8 @@ export default function UserManagementPage() {
                                     <X size={20} className="text-gray-600" />
                                 </button>
                             </div>
+                        </div>
+                        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
                             <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-4">
                                 {pendingPrincipalActivation.action === 'add' ? (
                                     <>
@@ -1404,9 +1516,10 @@ export default function UserManagementPage() {
                                     </>
                                 )}
                             </div>
-                            <div className="flex justify-end space-x-3">
-                                <button type="button" aria-label="Close" onClick={() => { setShowPrincipalWarningModal(false); setPendingPrincipalActivation(null); }}
-                                    className="px-6 py-2 border-2 border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 transition-colors font-medium">
+                        </div>
+                        <div className="shrink-0 flex flex-wrap justify-end gap-3 px-6 pb-6 pt-2">
+                                <button type="button" onClick={() => { setShowPrincipalWarningModal(false); setPendingPrincipalActivation(null); }}
+                                    className="min-h-10 px-6 py-2 border-2 border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 transition-colors font-medium">
                                     Cancel
                                 </button>
                                 {pendingPrincipalActivation.action === 'add' ? (
@@ -1428,7 +1541,6 @@ export default function UserManagementPage() {
                                         {isUpdating ? "Activating..." : "Yes, Activate"}
                                     </button>
                                 )}
-                            </div>
                         </div>
                     </div>
                 </div>
@@ -1437,23 +1549,30 @@ export default function UserManagementPage() {
             {/* Delete Confirmation Modal */}
             {showDeleteModal && selectedUser && (
                 <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-xl shadow-2xl max-w-md w-full">
-                        <div className="p-6">
-                            <div className="flex items-center justify-between mb-4">
-                                <h2 className="text-xl font-bold text-gray-800">Confirm Delete</h2>
+                    <div role="dialog" aria-modal="true" aria-labelledby="delete-user-title" className="bg-white rounded-xl shadow-2xl max-w-md w-full flex max-h-[90dvh] flex-col overflow-hidden">
+                        <div className="shrink-0 px-6 pt-6">
+                            <div className="flex items-start justify-between gap-3">
+                                <h2 id="delete-user-title" className="text-xl font-bold text-gray-800 break-words">Delete {selectedUser.fullName}?</h2>
                                 <button type="button" aria-label="Close" onClick={() => { setShowDeleteModal(false); setSelectedUser(null); }}
                                     className="p-2 hover:bg-gray-100 rounded-lg transition-colors">
                                     <X size={20} className="text-gray-600" />
                                 </button>
                             </div>
+                        </div>
+                        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
                             <div className="bg-red-50 border border-red-200 rounded-lg p-4 mb-4">
                                 <p className="text-sm text-red-800">
-                                    Are you sure you want to deactivate <strong>{selectedUser.fullName}</strong> ({roleLabel(selectedUser.role)})? This user will no longer be able to log in.
+                                    <strong>{selectedUser.fullName}</strong> · {roleLabel(selectedUser.role)}{selectedUser.email ? ` · ${selectedUser.email}` : ""}.
+                                    {hasLogin(selectedUser) ? " Their portal login stops working straight away." : ""}
+                                </p>
+                                <p className="text-xs text-red-700 mt-2">
+                                    The school&apos;s server keeps the record and marks it inactive; it does not erase it. Use On in the list to restore it.
                                 </p>
                             </div>
-                            <div className="flex justify-end space-x-3">
-                                <button type="button" aria-label="Close" onClick={() => { setShowDeleteModal(false); setSelectedUser(null); }}
-                                    className="px-6 py-2 border-2 border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 transition-colors font-medium">
+                        </div>
+                        <div className="shrink-0 flex flex-wrap justify-end gap-3 px-6 pb-6 pt-2">
+                                <button type="button" onClick={() => { setShowDeleteModal(false); setSelectedUser(null); }}
+                                    className="min-h-10 px-6 py-2 border-2 border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 transition-colors font-medium">
                                     Cancel
                                 </button>
                                 <button
@@ -1462,9 +1581,8 @@ export default function UserManagementPage() {
                                     className="flex items-center space-x-2 px-6 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50 transition-colors font-medium"
                                 >
                                     <Trash2 size={16} />
-                                    {isDeleting ? "Deleting..." : "Deactivate User"}
+                                    {isDeleting ? "Deleting..." : "Delete"}
                                 </button>
-                            </div>
                         </div>
                     </div>
                 </div>

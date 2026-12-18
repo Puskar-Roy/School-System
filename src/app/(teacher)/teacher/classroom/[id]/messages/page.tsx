@@ -1,7 +1,12 @@
-import { redirect } from "next/navigation";
+"use client";
 
-// Messages moved to one portal-wide page; this keeps old links working and opens it on this class.
-export default async function ClassroomMessagesRedirect({ params }: { params: Promise<{ id: string }> }) {
-    const { id } = await params;
-    redirect(`/teacher/messages?class=${encodeURIComponent(id)}`);
+import { use } from "react";
+import MessagesGate from "@/components/teacher/MessagesGate";
+import { useClassroomRecipients } from "@/components/teacher/messageRecipients";
+
+// The students of this class, the principal, and read-only rows for the school office once they write to you.
+export default function TeacherClassroomMessagesPage({ params }: { params: Promise<{ id: string }> }) {
+    const { id: classroomId } = use(params);
+    const state = useClassroomRecipients(classroomId);
+    return <MessagesGate title="Classroom Messages" backHref={`/teacher/classroom/${classroomId}`} state={state} />;
 }

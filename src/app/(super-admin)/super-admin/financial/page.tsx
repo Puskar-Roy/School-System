@@ -1,26 +1,37 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
-import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "framer-motion";
-import { ArrowDownRight, ArrowUpRight, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
-import { useGetSuperAdminExpensesQuery, useGetSuperAdminIncomesQuery } from "@/redux/api/superAdminApi";
+import { useState } from "react";
+import { TrendingUp, TrendingDown, DollarSign, Calendar, Loader2, Filter, Receipt, ChevronLeft, ChevronRight, RefreshCw, BarChart3, PieChart } from "lucide-react";
 import { useGetProfitAndLossQuery } from "@/redux/api/accountsApi";
-import { heroGradient } from "@/components/super-admin/brand";
+import { useGetSuperAdminExpensesQuery, useGetSuperAdminIncomesQuery } from "@/redux/api/superAdminApi";
 
-// Chart series colours (validated for colour-blind separation): teal = income, violet = expenses.
-// Emerald / amber / red stay reserved for good / warning / bad states.
-const INCOME_BAR = "bg-teal-600";
-const EXPENSE_BAR = "bg-violet-600";
+const MONTHS = [
+    { value: 1, label: "January" },
+    { value: 2, label: "February" },
+    { value: 3, label: "March" },
+    { value: 4, label: "April" },
+    { value: 5, label: "May" },
+    { value: 6, label: "June" },
+    { value: 7, label: "July" },
+    { value: 8, label: "August" },
+    { value: 9, label: "September" },
+    { value: 10, label: "October" },
+    { value: 11, label: "November" },
+    { value: 12, label: "December" },
+];
 
-const EASE_OUT = [0.22, 1, 0.36, 1] as const;
+const now = new Date();
+const currentYear = now.getFullYear();
+const currentMonth = now.getMonth() + 1;
+
 const PAGE_SIZE = 10;
-const CHART_MONTHS = 6;
-const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500";
-const iconBtn = `inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-600 hover:border-gray-400 hover:bg-gray-50 hover:text-gray-900 active:scale-[0.95] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 motion-safe:transition ${focusRing} focus-visible:ring-offset-2`;
-const pageBtn = `h-9 rounded-lg border border-gray-300 bg-white px-3 text-sm font-medium text-gray-700 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 active:scale-[0.97] disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-50 disabled:text-gray-400 disabled:hover:bg-gray-50 disabled:hover:text-gray-400 disabled:active:scale-100 motion-safe:transition ${focusRing} focus-visible:ring-offset-1`;
 
 const inr = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
 const signedInr = (n: number) => `${n < 0 ? "−" : ""}${inr(Math.abs(n))}`;
+const titleCase = (s: string) => s.toLowerCase().replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+
+const modeLabel = (mode: string) => (mode === "NEFT" ? "NEFT" : titleCase(mode));
+
 // Axis labels in Indian units: ₹1.2L, ₹45k, ₹2Cr.
 function shortInr(n: number) {
     const trim = (v: number) => (v >= 10 ? Math.round(v).toString() : v.toFixed(1).replace(/\.0$/, ""));
@@ -29,18 +40,6 @@ function shortInr(n: number) {
     if (n >= 1e3) return `₹${trim(n / 1e3)}k`;
     return `₹${Math.round(n)}`;
 }
-const titleCase = (s: string) => s.toLowerCase().replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
-
-type Ym = { y: number; m: number }; // m is 1–12
-const ymKey = ({ y, m }: Ym) => `${y}-${String(m).padStart(2, "0")}`;
-const shiftYm = ({ y, m }: Ym, by: number): Ym => {
-    const d = new Date(y, m - 1 + by, 1);
-    return { y: d.getFullYear(), m: d.getMonth() + 1 };
-};
-const monthName = ({ y, m }: Ym, style: "long" | "short" = "long") =>
-    new Date(y, m - 1, 1).toLocaleString("en-IN", { month: style });
-// Records carry an ISO date; the first seven characters are the calendar month.
-const recordYm = (date: string) => date.slice(0, 7);
 
 // Round the chart ceiling up to 1, 2, 2.5 or 5 × a power of ten.
 function niceCeil(n: number) {
@@ -50,6 +49,37 @@ function niceCeil(n: number) {
     return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
 }
 
+type Ym = { y: number; m: number }; // m is 1–12
+const ymKey = ({ y, m }: Ym) => `${y}-${String(m).padStart(2, "0")}`;
+const shiftYm = ({ y, m }: Ym, by: number): Ym => {
+    const d = new Date(y, m - 1 + by, 1);
+    return { y: d.getFullYear(), m: d.getMonth() + 1 };
+};
+const monthName = ({ y, m }: Ym, style: "long" | "short" = "long") => new Date(y, m - 1, 1).toLocaleString("en-IN", { month: style });
+const CHART_MONTHS = 6;
+const FIRST_YEAR = currentYear - 5;
+const LAST_YEAR = currentYear + 1;
+
+// "82% less than October", and whether that is good news. `money` compares amounts instead of percentages (used for the net balance).
+function plainChange(curr: number, prev: number, prevLabel: string, upIsGood: boolean, money = false): { text: string; good: boolean | null } {
+    if (curr === prev) return { text: `Same as ${prevLabel}`, good: null };
+    const up = curr > prev;
+    const good = up === upIsGood;
+    if (money) return { text: `${inr(Math.abs(curr - prev))} ${up ? "better" : "worse"} than ${prevLabel}`, good };
+    if (prev === 0) return { text: `Up from nothing in ${prevLabel}`, good };
+    const pct = Math.abs(((curr - prev) / prev) * 100);
+    return { text: `${pct >= 10 ? Math.round(pct) : pct.toFixed(1)}% ${up ? "more" : "less"} than ${prevLabel}`, good };
+}
+
+// Percentage change against the previous month; null when there is nothing to compare with.
+const pctChange = (curr: number, prev: number) => (prev === 0 ? null : ((curr - prev) / Math.abs(prev)) * 100);
+
+type RecordKind = "income" | "expense";
+type RecordFilter = "all" | RecordKind;
+type LedgerRow = { id: string; date: string; createdAt: string; kind: RecordKind; description: string; category: string; mode: string; amount: number };
+
+// Page numbers to render: first, last, and a window around the current page,
+// with 'gap' markers where pages are skipped. Keeps the width constant (max 7 slots).
 function getPageItems(current: number, total: number): (number | "gap")[] {
     if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
     if (current <= 4) return [1, 2, 3, 4, 5, "gap", total];
@@ -57,98 +87,38 @@ function getPageItems(current: number, total: number): (number | "gap")[] {
     return [1, "gap", current - 1, current, current + 1, "gap", total];
 }
 
-function Skeleton({ className = "", onDark = false }: { className?: string; onDark?: boolean }) {
-    return <span aria-hidden="true" className={`inline-block rounded ${onDark ? "bg-white/10" : "bg-gray-100"} motion-safe:animate-pulse ${className}`} />;
-}
-
-function Panel({ title, action, children, className = "overflow-hidden" }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
+/** The plain-language comparison line under a figure; green when the change is good news, red when not. */
+function Caption({ change, prefix }: { change: { text: string; good: boolean | null } | null; prefix?: string }) {
     return (
-        <section className={`rounded-xl border border-gray-200 bg-white ${className}`}>
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-6 pt-5">
-                <h2 className="text-base font-semibold text-gray-900">{title}</h2>
-                {action}
-            </div>
-            {children}
-        </section>
-    );
-}
-
-/** "↑ 12% from October", coloured by whether the change is good news. Styled for the gradient band. */
-function Change({ curr, prev, prevLabel, upIsGood, money = false }: { curr: number; prev: number; prevLabel: string; upIsGood: boolean; money?: boolean }) {
-    if (curr === prev) return <p className="mt-1 text-sm text-slate-300">Same as {prevLabel}</p>;
-    const up = curr > prev;
-    const good = up === upIsGood;
-    const Icon = up ? ArrowUpRight : ArrowDownRight;
-    let text: string;
-    if (money) text = `${inr(Math.abs(curr - prev))} ${up ? "better" : "worse"} than ${prevLabel}`;
-    else if (prev === 0) text = `Up from nothing in ${prevLabel}`;
-    else {
-        const pct = Math.abs(((curr - prev) / prev) * 100);
-        text = `${pct >= 10 ? Math.round(pct) : pct.toFixed(1)}% ${up ? "more" : "less"} than ${prevLabel}`;
-    }
-    return (
-        <p className={`mt-1 flex items-center gap-1 text-sm ${good ? "text-emerald-300" : "text-rose-300"}`}>
-            <Icon size={16} aria-hidden="true" className="shrink-0" />
-            {text}
+        <p className="text-xs mt-2">
+            {prefix && <span className="text-gray-500">{prefix}{change ? " · " : ""}</span>}
+            {change ? (
+                <span className={change.good === null ? "text-gray-500" : change.good ? "text-green-600" : "text-red-600"}>{change.text}</span>
+            ) : (
+                !prefix && <span className="text-gray-500">Previous month unavailable</span>
+            )}
         </p>
     );
 }
 
-type TxnKind = "income" | "expense";
-type Filter = "all" | TxnKind;
-type Txn = { id: string; date: string; createdAt: string; label: string; detail: string; mode: string; amount: number; kind: TxnKind };
-
-const FILTERS: { value: Filter; label: string }[] = [
-    { value: "all", label: "All" },
-    { value: "income", label: "Income" },
-    { value: "expense", label: "Expenses" },
-];
-
-function FilterSwitch({ value, onChange }: { value: Filter; onChange: (f: Filter) => void }) {
-    return (
-        <div role="group" aria-label="Show entries" className="relative inline-flex rounded-lg bg-gray-100 p-0.5">
-            {FILTERS.map((f) => {
-                const active = f.value === value;
-                return (
-                    <button
-                        key={f.value}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => onChange(f.value)}
-                        className={`relative rounded-md px-3 py-1 text-xs font-medium transition-colors ${focusRing} ${active ? "text-gray-900" : "text-gray-500 hover:text-gray-800"}`}
-                    >
-                        {active && (
-                            <motion.span
-                                layoutId="fin-filter"
-                                className="absolute inset-0 rounded-md bg-white shadow-sm ring-1 ring-gray-200"
-                                transition={{ type: "spring", stiffness: 500, damping: 38 }}
-                            />
-                        )}
-                        <span className="relative">{f.label}</span>
-                    </button>
-                );
-            })}
-        </div>
-    );
-}
-
-function CategoryBreakdown({ rows, total, barClass, loading, empty }: { rows: { name: string; amount: number }[]; total: number; barClass: string; loading: boolean; empty: string }) {
-    if (loading)
+function CategoryList({ rows, total, barClass, loading, empty }: { rows: { name: string; amount: number }[]; total: number; barClass: string; loading: boolean; empty: string }) {
+    if (loading) {
         return (
-            <div className="space-y-4 px-6 pb-6 pt-4">
-                {[0, 1, 2].map((i) => <Skeleton key={i} className="block h-8 w-full" />)}
+            <div className="flex justify-center py-10">
+                <div className="w-8 h-8 border-3 border-rose-500 border-t-transparent rounded-full animate-spin" />
             </div>
         );
-    if (rows.length === 0) return <p className="px-6 pb-6 pt-3 text-sm text-gray-500">{empty}</p>;
+    }
+    if (rows.length === 0) return <p className="p-6 text-sm text-gray-500">{empty}</p>;
     const max = rows[0].amount;
     return (
-        <ul className="space-y-4 px-6 pb-6 pt-4">
+        <ul className="space-y-4 p-6">
             {rows.map((r) => (
                 <li key={r.name}>
                     <div className="flex items-baseline justify-between gap-4 text-sm">
                         <span className="min-w-0 truncate text-gray-700">{r.name}</span>
                         <span className="shrink-0 tabular-nums">
-                            <span className="font-medium text-gray-900">{inr(r.amount)}</span>
+                            <span className="font-semibold text-gray-800">{inr(r.amount)}</span>
                             <span className="ml-2 inline-block w-10 text-right text-gray-500">{total > 0 ? Math.round((r.amount / total) * 100) : 0}%</span>
                         </span>
                     </div>
@@ -162,68 +132,73 @@ function CategoryBreakdown({ rows, total, barClass, loading, empty }: { rows: { 
 }
 
 export default function FinancialOverviewPage() {
-    const reduceMotion = useReducedMotion();
-    const today = new Date();
-    const thisMonth: Ym = { y: today.getFullYear(), m: today.getMonth() + 1 };
+    const [selectedMonth, setSelectedMonth] = useState(currentMonth);
+    const [selectedYear, setSelectedYear] = useState(currentYear);
 
-    const [selected, setSelected] = useState<Ym>(thisMonth);
-    const [filter, setFilter] = useState<Filter>("all");
-    const [page, setPage] = useState(1);
+    const [recordFilter, setRecordFilter] = useState<RecordFilter>("all");
+    const [recordPage, setRecordPage] = useState(1);
+
     const [hovered, setHovered] = useState<string | null>(null);
 
-    const prev = shiftYm(selected, -1);
+    const { data: currentPL, isLoading: loadingCurrent, isError: currentFailed, refetch, isFetching: fetchingCurrent } = useGetProfitAndLossQuery({
+        month: selectedMonth,
+        year: selectedYear,
+    });
+
+    const prevMonth = selectedMonth === 1 ? 12 : selectedMonth - 1;
+    const prevYear = selectedMonth === 1 ? selectedYear - 1 : selectedYear;
+    const { data: prevPL, refetch: refetchPrev } = useGetProfitAndLossQuery({ month: prevMonth, year: prevYear });
+
+    // null means there is no previous-month figure to compare with, so no percentage is shown.
+    const incomeChange = currentPL && prevPL ? pctChange(currentPL.totalIncome, prevPL.totalIncome) : null;
+    const expenseChange = currentPL && prevPL ? pctChange(currentPL.totalExpenses, prevPL.totalExpenses) : null;
+    const netChange = currentPL && prevPL ? pctChange(currentPL.netBalance, prevPL.netBalance) : null;
+    const monthLabel = MONTHS.find(m => m.value === selectedMonth)?.label ?? '';
+    const selected: Ym = { y: selectedYear, m: selectedMonth };
+    const thisMonth: Ym = { y: currentYear, m: currentMonth };
     const isCurrent = ymKey(selected) === ymKey(thisMonth);
-    const label = `${monthName(selected)} ${selected.y}`;
-    const prevLabel = prev.y === selected.y ? monthName(prev) : `${monthName(prev)} ${prev.y}`;
-
-    const plQ = useGetProfitAndLossQuery({ month: selected.m, year: selected.y });
-    const prevQ = useGetProfitAndLossQuery({ month: prev.m, year: prev.y });
-    const incQ = useGetSuperAdminIncomesQuery();
-    const expQ = useGetSuperAdminExpensesQuery();
-    const incomes = incQ.data ?? [];
-    const expenses = expQ.data ?? [];
-    const recordsLoading = incQ.isLoading || expQ.isLoading;
-
-    const refreshing = [plQ, prevQ, incQ, expQ].some((q) => q.isFetching && !q.isLoading);
-    const refreshAll = () => {
-        plQ.refetch();
-        prevQ.refetch();
-        incQ.refetch();
-        expQ.refetch();
-    };
-
+    const prevYm = shiftYm(selected, -1);
+    const nextYm = shiftYm(selected, 1);
+    const prevLabel = prevYm.y === selected.y ? monthName(prevYm) : `${monthName(prevYm)} ${prevYm.y}`;
+    const canGoBack = prevYm.y >= FIRST_YEAR;
+    const canGoForward = !isCurrent && nextYm.y <= LAST_YEAR;
     const goTo = (ym: Ym) => {
-        setSelected(ym);
-        setPage(1);
+        setSelectedMonth(ym.m);
+        setSelectedYear(ym.y);
+        setRecordPage(1);
     };
 
-    // Headline figures come from the Accounts P&L so they match what the Accounts team sees.
-    const income = plQ.data?.totalIncome ?? 0;
-    const spent = plQ.data?.totalExpenses ?? 0;
-    const net = plQ.data?.netBalance ?? income - spent;
-    const spentPct = income > 0 ? Math.round((spent / income) * 100) : spent > 0 ? 100 : 0;
-    const barPct = Math.min(spentPct, 100);
-    const meterColor = spentPct >= 100 ? "bg-red-400" : spentPct > 80 ? "bg-amber-400" : "bg-emerald-400";
+    // Income and expense entries are kept by Accounts; they are listed here for the selected month, read-only.
+    const incomesQ = useGetSuperAdminIncomesQuery();
+    const expensesQ = useGetSuperAdminExpensesQuery();
+    const monthPrefix = `${selectedYear}-${String(selectedMonth).padStart(2, "0")}`;
+    const ledger: LedgerRow[] = [
+        ...(incomesQ.data ?? []).filter((r) => r.date.slice(0, 7) === monthPrefix).map((r) => ({
+            id: `i-${r.id}`, date: r.date, createdAt: r.createdAt, kind: "income" as const,
+            description: r.source, category: r.categoryName || titleCase(r.category), mode: modeLabel(r.paymentMode), amount: r.amount,
+        })),
+        ...(expensesQ.data ?? []).filter((r) => r.date.slice(0, 7) === monthPrefix).map((r) => ({
+            id: `e-${r.id}`, date: r.date, createdAt: r.createdAt, kind: "expense" as const,
+            description: r.reason, category: r.partyName || r.categoryName || titleCase(r.category), mode: modeLabel(r.paymentMode), amount: r.amount,
+        })),
+    ]
+        .filter((r) => recordFilter === "all" || r.kind === recordFilter)
+        .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
 
-    // Six-month trend ending at the selected month.
+    // Six-month trend ending at the selected month, and the selected month's split by category.
     const sumBy = (rows: { date: string; amount: number }[]) => {
         const map = new Map<string, number>();
-        for (const r of rows) map.set(recordYm(r.date), (map.get(recordYm(r.date)) ?? 0) + r.amount);
+        for (const r of rows) map.set(r.date.slice(0, 7), (map.get(r.date.slice(0, 7)) ?? 0) + r.amount);
         return map;
     };
-    const incByMonth = sumBy(incomes);
-    const expByMonth = sumBy(expenses);
+    const incByMonth = sumBy(incomesQ.data ?? []);
+    const expByMonth = sumBy(expensesQ.data ?? []);
     const trend = Array.from({ length: CHART_MONTHS }, (_, i) => {
         const ym = shiftYm(selected, i - (CHART_MONTHS - 1));
         const key = ymKey(ym);
         return { ym, key, income: incByMonth.get(key) ?? 0, expense: expByMonth.get(key) ?? 0 };
     });
     const ceiling = niceCeil(Math.max(...trend.map((t) => Math.max(t.income, t.expense))));
-
-    // Category breakdown for the selected month.
-    const selKey = ymKey(selected);
-    const monthIncomes = incomes.filter((r) => recordYm(r.date) === selKey);
-    const monthExpenses = expenses.filter((r) => recordYm(r.date) === selKey);
     const groupBy = (rows: { amount: number; name: string }[]) => {
         const map = new Map<string, number>();
         for (const r of rows) map.set(r.name, (map.get(r.name) ?? 0) + r.amount);
@@ -232,227 +207,312 @@ export default function FinancialOverviewPage() {
         if (sorted.length <= 6) return sorted;
         return [...sorted.slice(0, 5), { name: "Everything else", amount: sorted.slice(5).reduce((n, r) => n + r.amount, 0) }];
     };
+    const monthIncomes = (incomesQ.data ?? []).filter((r) => r.date.slice(0, 7) === monthPrefix);
+    const monthExpenses = (expensesQ.data ?? []).filter((r) => r.date.slice(0, 7) === monthPrefix);
     const incomeCats = groupBy(monthIncomes.map((r) => ({ amount: r.amount, name: r.categoryName || titleCase(r.category) })));
     const expenseCats = groupBy(monthExpenses.map((r) => ({ amount: r.amount, name: r.categoryName || titleCase(r.category) })));
     const monthIncomeTotal = monthIncomes.reduce((n, r) => n + r.amount, 0);
     const monthExpenseTotal = monthExpenses.reduce((n, r) => n + r.amount, 0);
 
-    // Entries for the selected month.
-    const entries: Txn[] = [
-        ...monthIncomes.map((r) => ({
-            id: `i-${r.id}`, date: r.date, createdAt: r.createdAt, label: r.source,
-            detail: r.categoryName || titleCase(r.category), mode: titleCase(r.paymentMode), amount: r.amount, kind: "income" as const,
-        })),
-        ...monthExpenses.map((r) => ({
-            id: `e-${r.id}`, date: r.date, createdAt: r.createdAt, label: r.reason,
-            detail: r.partyName || r.categoryName || titleCase(r.category), mode: titleCase(r.paymentMode), amount: r.amount, kind: "expense" as const,
-        })),
-    ]
-        .filter((t) => filter === "all" || t.kind === filter)
-        .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
-    const pageCount = Math.max(1, Math.ceil(entries.length / PAGE_SIZE));
-    const currentPage = Math.min(page, pageCount);
-    const pageEntries = entries.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+    const refreshing = [fetchingCurrent, incomesQ.isFetching, expensesQ.isFetching].some(Boolean) && !loadingCurrent && !incomesQ.isLoading && !expensesQ.isLoading;
+    const refreshAll = () => {
+        refetch();
+        refetchPrev();
+        incomesQ.refetch();
+        expensesQ.refetch();
+    };
+    const updatedAt = incomesQ.fulfilledTimeStamp
+        ? new Date(incomesQ.fulfilledTimeStamp).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })
+        : null;
 
-    const figures = [
-        { label: "Income", value: income, node: <Change curr={income} prev={prevQ.data?.totalIncome ?? 0} prevLabel={prevLabel} upIsGood /> },
-        { label: "Expenses", value: spent, node: <Change curr={spent} prev={prevQ.data?.totalExpenses ?? 0} prevLabel={prevLabel} upIsGood={false} /> },
-        { label: "Net balance", value: net, node: <Change curr={net} prev={prevQ.data?.netBalance ?? 0} prevLabel={prevLabel} upIsGood money /> },
-    ];
+    const income = currentPL?.totalIncome ?? 0;
+    const spent = currentPL?.totalExpenses ?? 0;
+    const spentPct = income > 0 ? Math.round((spent / income) * 100) : spent > 0 ? 100 : 0;
+    const barPct = Math.min(spentPct, 100);
+    const meterColor = spentPct >= 100 ? "bg-red-500" : spentPct > 80 ? "bg-amber-500" : "bg-emerald-500";
+
+    const recordsLoading = incomesQ.isLoading || expensesQ.isLoading;
+    const recordsFailed = incomesQ.isError || expensesQ.isError;
+    const recordPages = Math.max(1, Math.ceil(ledger.length / PAGE_SIZE));
+    const currentRecordPage = Math.min(recordPage, recordPages);
+    const pageRows = ledger.slice((currentRecordPage - 1) * PAGE_SIZE, currentRecordPage * PAGE_SIZE);
+    const pageItems = getPageItems(currentRecordPage, recordPages);
 
     return (
-        <MotionConfig reducedMotion="user">
-            <div className="max-w-7xl space-y-6">
-                <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4 border-b border-gray-200 pb-6">
+        <div className="space-y-8">
+            {/* Header */}
+            <div className="flex flex-wrap justify-between items-center gap-4">
+                <div>
+                    <h1 className="text-3xl font-bold text-gray-800">Financial Overview</h1>
+                    <p className="text-gray-500 mt-1">View-only access to profit & loss reports</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                    <Calendar className="text-gray-500" size={20} />
+                    <button
+                        type="button"
+                        onClick={() => goTo(prevYm)}
+                        disabled={!canGoBack}
+                        aria-label={`Show ${prevLabel}`}
+                        className="inline-flex h-10 w-10 items-center justify-center border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                    >
+                        <ChevronLeft size={18} />
+                    </button>
+                    <select
+                        value={selectedMonth}
+                        aria-label="Month"
+                        onChange={(e) => { setSelectedMonth(Number(e.target.value)); setRecordPage(1); }}
+                        className="min-h-10 px-3 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-rose-500 focus:border-rose-500 outline-none text-sm text-gray-700"
+                    >
+                        {MONTHS.map(m => (
+                            <option key={m.value} value={m.value}>{m.label}</option>
+                        ))}
+                    </select>
+                    <select
+                        value={selectedYear}
+                        aria-label="Year"
+                        onChange={(e) => { setSelectedYear(Number(e.target.value)); setRecordPage(1); }}
+                        className="min-h-10 px-3 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-rose-500 focus:border-rose-500 outline-none text-sm text-gray-700"
+                    >
+                        {Array.from({ length: LAST_YEAR - FIRST_YEAR + 1 }, (_, index) => FIRST_YEAR + index).map(y => (
+                            <option key={y} value={y}>{y}</option>
+                        ))}
+                    </select>
+                    <button
+                        type="button"
+                        onClick={() => goTo(nextYm)}
+                        disabled={!canGoForward}
+                        aria-label="Show next month"
+                        className="inline-flex h-10 w-10 items-center justify-center border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                    >
+                        <ChevronRight size={18} />
+                    </button>
+                    {!isCurrent && (
+                        <button
+                            type="button"
+                            onClick={() => goTo(thisMonth)}
+                            className="px-3 py-2 text-sm font-medium text-rose-600 rounded-lg hover:bg-rose-50 transition-colors"
+                        >
+                            This month
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        onClick={refreshAll}
+                        disabled={refreshing || loadingCurrent}
+                        className="inline-flex min-h-10 items-center gap-2 px-3 py-2 border border-gray-200 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors disabled:cursor-wait disabled:opacity-70"
+                    >
+                        <RefreshCw size={16} aria-hidden="true" className={refreshing ? "animate-spin" : ""} />
+                        Refresh
+                    </button>
+                </div>
+            </div>
+            {(refreshing || updatedAt) && (
+                <p aria-live="polite" className="-mt-5 text-right text-xs text-gray-500 tabular-nums">
+                    {refreshing ? "Refreshing figures…" : `Updated at ${updatedAt}`}
+                </p>
+            )}
+
+            {/* Info Banner */}
+            <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
+                <div className="flex items-start space-x-3">
+                    <DollarSign className="text-blue-600 mt-0.5 shrink-0" size={20} />
                     <div>
-                        <h1 className="text-2xl font-bold tracking-tight text-gray-900 sm:text-3xl">Financial overview</h1>
-                        <p className="mt-1 text-sm text-gray-500">Income and expenses for the school, month by month.</p>
+                        <p className="text-sm font-semibold text-blue-800">Read-Only Access</p>
+                        <p className="text-sm text-blue-700 mt-1">
+                            You have view-only access to financial data. To make changes, please contact the Accounts department.
+                        </p>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                        <button type="button" onClick={() => goTo(prev)} aria-label={`Show ${prevLabel}`} className={iconBtn}>
-                            <ChevronLeft size={18} aria-hidden="true" />
-                        </button>
-                        <p aria-live="polite" className="min-w-36 text-center text-sm font-semibold text-gray-900 tabular-nums">{label}</p>
-                        <button
-                            type="button"
-                            onClick={() => goTo(shiftYm(selected, 1))}
-                            disabled={isCurrent}
-                            aria-label="Show next month"
-                            className={iconBtn}
-                        >
-                            <ChevronRight size={18} aria-hidden="true" />
-                        </button>
-                        {!isCurrent && (
-                            <button
-                                type="button"
-                                onClick={() => goTo(thisMonth)}
-                                className={`h-9 rounded-lg px-3 text-sm font-medium text-rose-700 hover:bg-rose-50 motion-safe:transition-colors ${focusRing}`}
-                            >
-                                This month
-                            </button>
-                        )}
-                        <button
-                            type="button"
-                            onClick={refreshAll}
-                            disabled={refreshing || plQ.isLoading}
-                            className={`ml-2 inline-flex h-9 items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 text-sm font-medium text-gray-700 hover:border-gray-400 hover:bg-gray-50 active:scale-[0.97] disabled:cursor-wait disabled:opacity-70 motion-safe:transition ${focusRing} focus-visible:ring-offset-2`}
-                        >
-                            <RefreshCw size={16} aria-hidden="true" className={refreshing ? "motion-safe:animate-spin" : ""} />
-                            Refresh
-                        </button>
-                    </div>
-                </header>
+                </div>
+            </div>
 
-                {(plQ.isError || incQ.isError || expQ.isError) && (
-                    <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-                        Some figures couldn&apos;t be loaded. Check your connection, then select Refresh.
-                    </div>
-                )}
-
-                {/* Month summary */}
-                <section aria-labelledby="month-summary" className={`overflow-hidden rounded-xl shadow-sm ${heroGradient}`}>
-                    <h2 id="month-summary" className="px-6 pt-5 text-base font-semibold">{label}</h2>
-                    <div className="px-6 pb-6 pt-4">
-                        <dl className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-                            {figures.map((f) => (
-                                <div key={f.label}>
-                                    <dt className="text-sm text-slate-300">{f.label}</dt>
-                                    <dd
-                                        className={`mt-1 text-3xl font-semibold tracking-tight tabular-nums ${f.label === "Net balance" ? (f.value < 0 ? "text-rose-300" : "text-emerald-300") : "text-white"}`}
-                                    >
-                                        {plQ.isLoading ? <Skeleton onDark className="h-8 w-32 align-middle" /> : f.label === "Net balance" ? signedInr(f.value) : inr(f.value)}
-                                    </dd>
-                                    <dd className="min-h-5">{plQ.isLoading || prevQ.isLoading ? null : f.node}</dd>
+            {loadingCurrent ? (
+                <div className="flex justify-center py-20">
+                    <Loader2 className="w-10 h-10 animate-spin text-rose-500" />
+                </div>
+            ) : currentFailed ? (
+                <div role="alert" className="text-center py-12">
+                    <p className="text-gray-700 font-medium">The financial figures couldn&apos;t be loaded.</p>
+                    <p className="text-gray-500 text-sm mt-1">It might be a temporary problem — try again in a moment.</p>
+                    <button
+                        onClick={() => refetch()}
+                        className="mt-4 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 font-medium text-sm"
+                    >
+                        Try again
+                    </button>
+                </div>
+            ) : currentPL ? (
+                <>
+                    {/* Summary Cards */}
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                        {/* Total Income */}
+                        <div className="bg-white rounded-xl shadow-md p-6 border-l-4 border-green-500">
+                            <div className="flex items-center justify-between mb-4">
+                                <div className="p-3 rounded-lg bg-green-50">
+                                    <TrendingUp size={24} className="text-green-600" />
                                 </div>
-                            ))}
-                        </dl>
-
-                        <div className="mt-6">
-                            <div
-                                role="meter"
-                                aria-valuemin={0}
-                                aria-valuemax={100}
-                                aria-valuenow={barPct}
-                                aria-label={`Share of ${monthName(selected)} income spent`}
-                                className="h-2.5 w-full overflow-hidden rounded-full bg-white/10"
-                            >
-                                {!plQ.isLoading && (
-                                    <motion.div
-                                        className={`h-full rounded-full ${meterColor} motion-safe:transition-colors motion-safe:duration-500`}
-                                        initial={{ width: reduceMotion ? `${barPct}%` : 0 }}
-                                        animate={{ width: `${barPct}%` }}
-                                        transition={reduceMotion ? { duration: 0 } : { duration: 0.6, ease: EASE_OUT }}
-                                    />
+                                {incomeChange !== null ? (
+                                    <div className={`flex items-center gap-1 text-sm font-medium ${incomeChange >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                                        {incomeChange >= 0 ? '↑' : '↓'} {Math.abs(incomeChange).toFixed(1)}%
+                                    </div>
+                                ) : (
+                                    <div className="text-sm font-medium text-gray-500">—</div>
                                 )}
                             </div>
-                            <p className="mt-2 min-h-5 text-sm text-slate-300">
-                                {plQ.isLoading
-                                    ? null
-                                    : income === 0 && spent === 0
-                                      ? `Nothing recorded for ${label}.`
-                                      : spent > income
-                                        ? `Spending was ${inr(spent - income)} more than income in ${monthName(selected)}.`
-                                        : `${spentPct}% of ${monthName(selected)}'s income was spent.`}
-                            </p>
+                            <p className="text-gray-600 text-sm font-medium">Total Income</p>
+                            <h2 className="text-3xl lg:text-2xl xl:text-3xl font-bold mt-2 text-gray-800">
+                                {inr(currentPL.totalIncome)}
+                            </h2>
+                            <Caption change={prevPL ? plainChange(currentPL.totalIncome, prevPL.totalIncome, prevLabel, true) : null} />
+                        </div>
+
+                        {/* Total Expenses */}
+                        <div className="bg-white rounded-xl shadow-md p-6 border-l-4 border-red-500">
+                            <div className="flex items-center justify-between mb-4">
+                                <div className="p-3 rounded-lg bg-red-50">
+                                    <TrendingDown size={24} className="text-red-600" />
+                                </div>
+                                {expenseChange !== null ? (
+                                    <div className={`flex items-center gap-1 text-sm font-medium ${expenseChange >= 0 ? 'text-red-600' : 'text-green-600'}`}>
+                                        {expenseChange >= 0 ? '↑' : '↓'} {Math.abs(expenseChange).toFixed(1)}%
+                                    </div>
+                                ) : (
+                                    <div className="text-sm font-medium text-gray-500">—</div>
+                                )}
+                            </div>
+                            <p className="text-gray-600 text-sm font-medium">Total Expenses</p>
+                            <h2 className="text-3xl lg:text-2xl xl:text-3xl font-bold mt-2 text-gray-800">
+                                {inr(currentPL.totalExpenses)}
+                            </h2>
+                            <Caption change={prevPL ? plainChange(currentPL.totalExpenses, prevPL.totalExpenses, prevLabel, false) : null} />
+                        </div>
+
+                        {/* Net Balance */}
+                        <div className={`bg-white rounded-xl shadow-md p-6 border-l-4 ${currentPL.netBalance >= 0 ? 'border-blue-500' : 'border-amber-500'}`}>
+                            <div className="flex items-center justify-between mb-4">
+                                <div className={`p-3 rounded-lg ${currentPL.netBalance >= 0 ? 'bg-blue-50' : 'bg-amber-50'}`}>
+                                    <DollarSign size={24} className={currentPL.netBalance >= 0 ? 'text-blue-600' : 'text-amber-600'} />
+                                </div>
+                                {netChange !== null ? (
+                                    <div className={`flex items-center gap-1 text-sm font-medium ${netChange >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                                        {netChange >= 0 ? '↑' : '↓'} {Math.abs(netChange).toFixed(1)}%
+                                    </div>
+                                ) : (
+                                    <div className="text-sm font-medium text-gray-500">—</div>
+                                )}
+                            </div>
+                            <p className="text-gray-600 text-sm font-medium">Net Balance (P&L)</p>
+                            <h2 className={`text-3xl lg:text-2xl xl:text-3xl font-bold mt-2 ${currentPL.netBalance >= 0 ? 'text-blue-600' : 'text-amber-600'}`}>
+                                {signedInr(currentPL.netBalance)}
+                            </h2>
+                            <Caption
+                                prefix={currentPL.netBalance >= 0 ? 'Profit' : 'Loss'}
+                                change={prevPL ? plainChange(currentPL.netBalance, prevPL.netBalance, prevLabel, true, true) : null}
+                            />
                         </div>
                     </div>
-                </section>
 
-                {/* Six-month trend */}
-                <Panel
-                    title="Last six months"
-                    // Visible overflow so the hover tooltip can rise above the panel instead of being clipped.
-                    className="relative z-10 overflow-visible"
-                    action={
-                        <ul className="flex items-center gap-4 text-sm text-gray-600">
-                            <li className="flex items-center gap-2">
-                                <span aria-hidden="true" className={`h-2.5 w-2.5 rounded-sm ${INCOME_BAR}`} />
-                                Income
-                            </li>
-                            <li className="flex items-center gap-2">
-                                <span aria-hidden="true" className={`h-2.5 w-2.5 rounded-sm ${EXPENSE_BAR}`} />
-                                Expenses
-                            </li>
-                        </ul>
-                    }
-                >
-                    <div className="px-6 pb-5 pt-6">
-                        {recordsLoading ? (
-                            <Skeleton className="block h-56 w-full" />
-                        ) : (
-                            <>
-                                <div className="flex">
-                                    {/* Y axis */}
-                                    <div aria-hidden="true" className="relative h-48 w-14 shrink-0 text-right text-xs tabular-nums text-gray-500">
-                                        {[1, 0.5, 0].map((f) => (
-                                            <span key={f} className="absolute right-3 -translate-y-1/2" style={{ top: `${(1 - f) * 100}%` }}>
-                                                {shortInr(ceiling * f)}
-                                            </span>
-                                        ))}
-                                    </div>
-                                    <div className="relative flex-1">
-                                        {/* Grid lines */}
-                                        <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-48">
-                                            {[0, 0.5, 1].map((f) => (
-                                                <span key={f} className={`absolute inset-x-0 border-t ${f === 1 ? "border-gray-300" : "border-dashed border-gray-200"}`} style={{ top: `${f * 100}%` }} />
+                    {/* Month Info */}
+                    <div className="bg-rose-50 border-l-4 border-rose-500 p-4 rounded-md">
+                        <p className="text-sm text-rose-800">
+                            Showing data for <strong>{monthLabel} {selectedYear}</strong> — filtered from Income and Expense records.
+                        </p>
+                    </div>
+
+                    {/* How much of the month's income went out */}
+                    <div className="bg-white rounded-xl shadow-md p-6">
+                        <div
+                            role="meter"
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={barPct}
+                            aria-label={`Share of ${monthName(selected)} income spent`}
+                            className="h-2.5 w-full overflow-hidden rounded-full bg-gray-100"
+                        >
+                            <div className={`h-full rounded-full ${meterColor}`} style={{ width: `${barPct}%` }} />
+                        </div>
+                        <p className="mt-3 text-sm text-gray-600">
+                            {income === 0 && spent === 0
+                                ? `Nothing recorded for ${monthLabel} ${selectedYear}.`
+                                : spent > income
+                                    ? `Spending was ${inr(spent - income)} more than income in ${monthLabel}.`
+                                    : `${spentPct}% of ${monthLabel}'s income was spent.`}
+                        </p>
+                    </div>
+
+                    {/* Six-month trend: each month opens its figures */}
+                    <div className="bg-white rounded-xl shadow-md border-t-4 border-rose-600">
+                        <div className="p-6 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center space-x-3">
+                                <div className="bg-rose-50 p-2 rounded-lg text-rose-600">
+                                    <BarChart3 size={24} />
+                                </div>
+                                <h2 className="text-xl font-bold text-gray-800">Last Six Months</h2>
+                            </div>
+                            <ul className="flex items-center gap-4 text-sm text-gray-600">
+                                <li className="flex items-center gap-2"><span aria-hidden="true" className="h-2.5 w-2.5 rounded-sm bg-green-500" />Income</li>
+                                <li className="flex items-center gap-2"><span aria-hidden="true" className="h-2.5 w-2.5 rounded-sm bg-red-500" />Expenses</li>
+                            </ul>
+                        </div>
+                        <div className="px-6 pb-5 pt-8">
+                            {recordsLoading ? (
+                                <div className="flex justify-center py-10">
+                                    <div className="w-8 h-8 border-3 border-rose-500 border-t-transparent rounded-full animate-spin" />
+                                </div>
+                            ) : (
+                                <>
+                                    <div className="flex">
+                                        <div aria-hidden="true" className="relative h-48 w-14 shrink-0 text-right text-xs tabular-nums text-gray-500">
+                                            {[1, 0.5, 0].map((f) => (
+                                                <span key={f} className="absolute right-3 -translate-y-1/2" style={{ top: `${(1 - f) * 100}%` }}>
+                                                    {shortInr(ceiling * f)}
+                                                </span>
                                             ))}
                                         </div>
-                                        <div className="relative flex">
-                                            {trend.map((t, i) => {
-                                                const active = t.key === selKey;
-                                                const showYear = i === 0 || t.ym.m === 1;
-                                                const tip = hovered === t.key;
-                                                return (
-                                                    <div key={t.key} className="relative flex-1">
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => goTo(t.ym)}
-                                                            onMouseEnter={() => setHovered(t.key)}
-                                                            onMouseLeave={() => setHovered(null)}
-                                                            onFocus={() => setHovered(t.key)}
-                                                            onBlur={() => setHovered(null)}
-                                                            aria-pressed={active}
-                                                            aria-label={`${monthName(t.ym)} ${t.ym.y}: income ${inr(t.income)}, expenses ${inr(t.expense)}`}
-                                                            className={`group relative block w-full rounded-lg ${focusRing}`}
-                                                        >
-                                                            {active && (
-                                                                <motion.span
-                                                                    layoutId="fin-month-band"
-                                                                    aria-hidden="true"
-                                                                    className="absolute inset-x-1 inset-y-0 rounded-lg bg-rose-50/70"
-                                                                    transition={reduceMotion ? { duration: 0 } : { type: "spring", stiffness: 420, damping: 38 }}
-                                                                />
-                                                            )}
-                                                            <span aria-hidden="true" className={`absolute inset-x-1 inset-y-0 rounded-lg ${active ? "" : "group-hover:bg-gray-50"}`} />
-                                                            <span className="relative flex h-48 items-end justify-center gap-0.5">
-                                                                {[
-                                                                    { v: t.income, cls: INCOME_BAR },
-                                                                    { v: t.expense, cls: EXPENSE_BAR },
-                                                                ].map((b, j) => (
-                                                                    <motion.span
-                                                                        key={j}
-                                                                        aria-hidden="true"
-                                                                        className={`block w-3 origin-bottom rounded-t sm:w-5 ${b.cls}`}
-                                                                        style={{ height: b.v > 0 ? `max(2px, ${(b.v / ceiling) * 100}%)` : 0 }}
-                                                                        initial={reduceMotion ? false : { scaleY: 0 }}
-                                                                        animate={{ scaleY: 1 }}
-                                                                        transition={{ duration: 0.6, delay: 0.05 * i, ease: EASE_OUT }}
-                                                                    />
-                                                                ))}
-                                                            </span>
-                                                            <span className={`relative block pb-1 pt-2 text-center text-xs tabular-nums ${active ? "font-semibold text-gray-900" : "text-gray-500"}`}>
-                                                                {monthName(t.ym, "short")}
-                                                                {showYear && <span className="block font-normal text-gray-500">{t.ym.y}</span>}
-                                                            </span>
-                                                        </button>
-                                                        <AnimatePresence>
+                                        <div className="relative min-w-0 flex-1">
+                                            <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-48">
+                                                {[0, 0.5, 1].map((f) => (
+                                                    <span key={f} className={`absolute inset-x-0 border-t ${f === 1 ? "border-gray-300" : "border-dashed border-gray-200"}`} style={{ top: `${f * 100}%` }} />
+                                                ))}
+                                            </div>
+                                            <div className="relative flex">
+                                                {trend.map((t, i) => {
+                                                    const active = t.key === ymKey(selected);
+                                                    const showYear = i === 0 || t.ym.m === 1;
+                                                    const tip = hovered === t.key;
+                                                    return (
+                                                        <div key={t.key} className="relative flex-1 min-w-0">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => goTo(t.ym)}
+                                                                onMouseEnter={() => setHovered(t.key)}
+                                                                onMouseLeave={() => setHovered(null)}
+                                                                onFocus={() => setHovered(t.key)}
+                                                                onBlur={() => setHovered(null)}
+                                                                aria-pressed={active}
+                                                                aria-label={`${monthName(t.ym)} ${t.ym.y}: income ${inr(t.income)}, expenses ${inr(t.expense)}`}
+                                                                className={`group relative block w-full rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 ${active ? "bg-rose-50" : "hover:bg-gray-50"}`}
+                                                            >
+                                                                <span className="relative flex h-48 items-end justify-center gap-0.5">
+                                                                    {[
+                                                                        { v: t.income, cls: "bg-green-500" },
+                                                                        { v: t.expense, cls: "bg-red-500" },
+                                                                    ].map((b, j) => (
+                                                                        <span
+                                                                            key={j}
+                                                                            aria-hidden="true"
+                                                                            className={`block w-3 rounded-t sm:w-5 ${b.cls}`}
+                                                                            style={{ height: b.v > 0 ? `max(2px, ${(b.v / ceiling) * 100}%)` : 0 }}
+                                                                        />
+                                                                    ))}
+                                                                </span>
+                                                                <span className={`relative block pb-1 pt-2 text-center text-xs tabular-nums ${active ? "font-semibold text-gray-900" : "text-gray-500"}`}>
+                                                                    {monthName(t.ym, "short")}
+                                                                    {showYear && <span className="block font-normal text-gray-500">{t.ym.y}</span>}
+                                                                </span>
+                                                            </button>
                                                             {tip && (
-                                                                <motion.div
+                                                                <div
                                                                     role="presentation"
-                                                                    initial={{ opacity: 0, y: 4 }}
-                                                                    animate={{ opacity: 1, y: 0 }}
-                                                                    exit={{ opacity: 0 }}
-                                                                    transition={{ duration: 0.12 }}
                                                                     // Sit just above the taller of the two bars (the plot is 12rem tall).
                                                                     style={{ top: `calc(${(1 - Math.max(t.income, t.expense) / ceiling) * 12}rem - 0.5rem)` }}
                                                                     className={`pointer-events-none absolute z-20 w-44 -translate-y-full rounded-lg bg-gray-900 px-3 py-2 text-xs text-white shadow-lg ${i === 0 ? "left-0" : i === trend.length - 1 ? "right-0" : "left-1/2 -translate-x-1/2"}`}
@@ -460,11 +520,11 @@ export default function FinancialOverviewPage() {
                                                                     <p className="font-semibold">{monthName(t.ym)} {t.ym.y}</p>
                                                                     <dl className="mt-1.5 space-y-1 tabular-nums">
                                                                         <div className="flex items-center justify-between gap-3">
-                                                                            <dt className="flex items-center gap-1.5 text-gray-300"><span className={`h-2 w-2 rounded-sm ${INCOME_BAR}`} />Income</dt>
+                                                                            <dt className="flex items-center gap-1.5 text-gray-300"><span className="h-2 w-2 rounded-sm bg-green-500" />Income</dt>
                                                                             <dd>{inr(t.income)}</dd>
                                                                         </div>
                                                                         <div className="flex items-center justify-between gap-3">
-                                                                            <dt className="flex items-center gap-1.5 text-gray-300"><span className={`h-2 w-2 rounded-sm ${EXPENSE_BAR}`} />Expenses</dt>
+                                                                            <dt className="flex items-center gap-1.5 text-gray-300"><span className="h-2 w-2 rounded-sm bg-red-500" />Expenses</dt>
                                                                             <dd>{inr(t.expense)}</dd>
                                                                         </div>
                                                                         <div className="flex items-center justify-between gap-3 border-t border-white/15 pt-1">
@@ -472,139 +532,232 @@ export default function FinancialOverviewPage() {
                                                                             <dd>{signedInr(t.income - t.expense)}</dd>
                                                                         </div>
                                                                     </dl>
-                                                                </motion.div>
+                                                                </div>
                                                             )}
-                                                        </AnimatePresence>
-                                                    </div>
-                                                );
-                                            })}
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
                                         </div>
                                     </div>
-                                </div>
-                                <p className="mt-3 text-xs text-gray-500">Select a month to see its figures.</p>
-                            </>
-                        )}
-                    </div>
-                </Panel>
-
-                {/* Category breakdown */}
-                <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                    <Panel title="Income by category">
-                        <CategoryBreakdown
-                            rows={incomeCats}
-                            total={monthIncomeTotal}
-                            barClass={INCOME_BAR}
-                            loading={recordsLoading}
-                            empty={`No income was recorded in ${label}.`}
-                        />
-                    </Panel>
-                    <Panel title="Expenses by category">
-                        <CategoryBreakdown
-                            rows={expenseCats}
-                            total={monthExpenseTotal}
-                            barClass={EXPENSE_BAR}
-                            loading={recordsLoading}
-                            empty={`No expenses were recorded in ${label}.`}
-                        />
-                    </Panel>
-                </div>
-
-                {/* Entries */}
-                <Panel
-                    title={`Entries in ${monthName(selected)}`}
-                    action={
-                        <FilterSwitch
-                            value={filter}
-                            onChange={(f) => {
-                                setFilter(f);
-                                setPage(1);
-                            }}
-                        />
-                    }
-                >
-                    {recordsLoading ? (
-                        <div className="space-y-3 px-6 pb-5 pt-4">
-                            {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="block h-5 w-full" />)}
+                                    <p className="mt-3 text-xs text-gray-500">Select a month to see its figures.</p>
+                                </>
+                            )}
                         </div>
-                    ) : entries.length === 0 ? (
-                        <p className="px-6 pb-6 pt-3 text-sm text-gray-500">
-                            {filter === "income"
-                                ? `No income was recorded in ${label}.`
-                                : filter === "expense"
-                                  ? `No expenses were recorded in ${label}.`
-                                  : `Nothing was recorded in ${label}.`}
-                        </p>
-                    ) : (
-                        <>
-                            <ul className="mt-3 divide-y divide-gray-100 border-t border-gray-100">
-                                {pageEntries.map((t) => (
-                                    <li key={t.id}>
-                                        <div className="flex items-center gap-4 px-6 py-3">
-                                            <time dateTime={t.date.slice(0, 10)} className="w-14 shrink-0 text-sm tabular-nums text-gray-500">
-                                                {new Date(t.date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
-                                            </time>
-                                            <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-sm ${t.kind === "income" ? INCOME_BAR : EXPENSE_BAR}`} />
-                                            <div className="min-w-0 flex-1">
-                                                <p className="truncate text-sm font-medium text-gray-900 ">{t.label}</p>
-                                                <p className="truncate text-xs text-gray-500">
-                                                    {t.detail}, paid by {t.mode.toLowerCase() === "neft" ? "NEFT" : t.mode.toLowerCase()}
-                                                </p>
-                                            </div>
-                                            <p className={`shrink-0 text-sm font-semibold tabular-nums ${t.kind === "income" ? "text-emerald-700" : "text-gray-900"}`}>
-                                                <span className="sr-only">{t.kind === "income" ? "Income" : "Expense"} </span>
-                                                {t.kind === "income" ? "+" : "−"}
-                                                {inr(t.amount)}
+                    </div>
+
+                    {/* Category breakdown for the selected month */}
+                    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                        <div className="bg-white rounded-xl shadow-md border-t-4 border-green-500">
+                            <div className="p-6 pb-0 flex items-center space-x-3">
+                                <div className="bg-green-50 p-2 rounded-lg text-green-600"><PieChart size={24} /></div>
+                                <h2 className="text-xl font-bold text-gray-800">Income by Category</h2>
+                            </div>
+                            <CategoryList rows={incomeCats} total={monthIncomeTotal} barClass="bg-green-500" loading={recordsLoading} empty={`No income was recorded in ${monthLabel} ${selectedYear}.`} />
+                        </div>
+                        <div className="bg-white rounded-xl shadow-md border-t-4 border-red-500">
+                            <div className="p-6 pb-0 flex items-center space-x-3">
+                                <div className="bg-red-50 p-2 rounded-lg text-red-600"><PieChart size={24} /></div>
+                                <h2 className="text-xl font-bold text-gray-800">Expenses by Category</h2>
+                            </div>
+                            <CategoryList rows={expenseCats} total={monthExpenseTotal} barClass="bg-red-500" loading={recordsLoading} empty={`No expenses were recorded in ${monthLabel} ${selectedYear}.`} />
+                        </div>
+                    </div>
+
+                    {/* Income and expense entries for the month (read-only) */}
+                    <div className="bg-white rounded-xl shadow-md border-t-4 border-rose-600">
+                        <div className="p-6 border-b border-gray-100 flex flex-wrap items-center justify-between gap-4">
+                            <div className="flex items-center space-x-3">
+                                <div className="bg-rose-50 p-2 rounded-lg text-rose-600">
+                                    <Receipt size={24} />
+                                </div>
+                                <h2 className="text-xl font-bold text-gray-800">Income &amp; Expense Records</h2>
+                            </div>
+                            <div className="relative">
+                                <Filter size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" />
+                                <select
+                                    value={recordFilter}
+                                    aria-label="Show records"
+                                    onChange={(e) => { setRecordFilter(e.target.value as RecordFilter); setRecordPage(1); }}
+                                    className="pl-10 pr-4 py-2 bg-white border border-gray-200 rounded-lg text-sm text-gray-700 focus:ring-2 focus:ring-rose-500 focus:border-rose-500 focus:outline-none appearance-none transition-all hover:border-rose-300 shadow-sm"
+                                >
+                                    <option value="all">All Records</option>
+                                    <option value="income">Income</option>
+                                    <option value="expense">Expenses</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        {/* Phones and tablets: one entry per record */}
+                        <ul className="divide-y divide-gray-200 lg:hidden">
+                            {recordsLoading ? (
+                                <li className="px-4 py-10 text-center text-gray-500">
+                                    <div className="w-8 h-8 border-3 border-rose-500 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+                                    <p>Loading records...</p>
+                                </li>
+                            ) : recordsFailed ? (
+                                <li className="px-4 py-12 text-center">
+                                    <p className="text-gray-700 font-medium">Records couldn&apos;t be loaded.</p>
+                                    <button
+                                        onClick={() => { incomesQ.refetch(); expensesQ.refetch(); }}
+                                        className="mt-4 min-h-10 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 font-medium text-sm"
+                                    >
+                                        Try again
+                                    </button>
+                                </li>
+                            ) : pageRows.length > 0 ? (
+                                pageRows.map((r) => (
+                                    <li key={r.id} className="px-4 sm:px-6 py-4">
+                                        <div className="flex items-start justify-between gap-3">
+                                            <p className="min-w-0 text-sm font-semibold text-gray-800 break-words">{r.description}</p>
+                                            <p className={`shrink-0 text-sm font-semibold tabular-nums ${r.kind === "income" ? "text-green-600" : "text-red-600"}`}>
+                                                {r.kind === "income" ? "+" : "−"}{inr(r.amount)}
                                             </p>
                                         </div>
+                                        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-600">
+                                            <span className={`px-2.5 py-0.5 rounded-full font-semibold ${r.kind === "income" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
+                                                {r.kind === "income" ? "Income" : "Expense"}
+                                            </span>
+                                            <span>{new Date(r.date).toLocaleDateString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric" })}</span>
+                                            <span>{r.category}</span>
+                                            <span>Paid by {r.mode}</span>
+                                        </div>
                                     </li>
-                                ))}
-                            </ul>
-                            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 px-6 py-4">
-                                <p className="whitespace-nowrap text-sm tabular-nums text-gray-500">
-                                    Showing{" "}
-                                    <span className="font-medium text-gray-700">
-                                        {(currentPage - 1) * PAGE_SIZE + 1}&ndash;{Math.min(currentPage * PAGE_SIZE, entries.length)}
-                                    </span>
-                                    {" of "}
-                                    <span className="font-medium text-gray-700">{entries.length.toLocaleString("en-IN")}</span>
-                                </p>
-                                {pageCount > 1 && (
-                                    <nav aria-label="Pagination" className="flex flex-wrap items-center gap-1">
-                                        <button type="button" onClick={() => setPage(currentPage - 1)} disabled={currentPage === 1} className={pageBtn}>
-                                            Prev
-                                        </button>
-                                        {getPageItems(currentPage, pageCount).map((n, i) =>
-                                            n === "gap" ? (
-                                                <span key={`gap-${i}`} aria-hidden="true" className="flex h-9 w-9 select-none items-center justify-center text-sm text-gray-500">
-                                                    &hellip;
-                                                </span>
-                                            ) : (
+                                ))
+                            ) : (
+                                <li className="px-4 py-12 text-center">
+                                    <Receipt className="mx-auto text-gray-300 mb-2" size={48} />
+                                    <p className="text-gray-500 font-medium">
+                                        {recordFilter === "income"
+                                            ? `No income recorded in ${monthLabel} ${selectedYear}`
+                                            : recordFilter === "expense"
+                                                ? `No expenses recorded in ${monthLabel} ${selectedYear}`
+                                                : `No records for ${monthLabel} ${selectedYear}`}
+                                    </p>
+                                </li>
+                            )}
+                        </ul>
+
+                        <div className="hidden overflow-x-auto lg:block">
+                            <table className="w-full">
+                                <thead className="bg-gray-50 border-b border-gray-200">
+                                    <tr>
+                                        <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Date</th>
+                                        <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Type</th>
+                                        <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Description</th>
+                                        <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Category</th>
+                                        <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Paid By</th>
+                                        <th className="px-6 py-3 text-right text-xs font-semibold text-gray-600 uppercase">Amount</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-200">
+                                    {recordsLoading ? (
+                                        <tr>
+                                            <td colSpan={6} className="px-6 py-10 text-center text-gray-500">
+                                                <div className="w-8 h-8 border-3 border-rose-500 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+                                                <p>Loading records...</p>
+                                            </td>
+                                        </tr>
+                                    ) : recordsFailed ? (
+                                        <tr>
+                                            <td colSpan={6} className="px-6 py-12 text-center">
+                                                <p className="text-gray-700 font-medium">Records couldn&apos;t be loaded.</p>
                                                 <button
-                                                    key={n}
-                                                    type="button"
-                                                    onClick={() => setPage(n)}
-                                                    aria-label={`Page ${n}`}
-                                                    aria-current={currentPage === n ? "page" : undefined}
-                                                    className={`h-9 w-9 rounded-lg border text-sm font-medium tabular-nums active:scale-[0.95] motion-safe:transition ${focusRing} focus-visible:ring-offset-1 ${
-                                                        currentPage === n
-                                                            ? "border-rose-600 bg-rose-600 text-white"
-                                                            : "border-gray-300 bg-white text-gray-700 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700"
-                                                    }`}
+                                                    onClick={() => { incomesQ.refetch(); expensesQ.refetch(); }}
+                                                    className="mt-4 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-100 font-medium text-sm"
                                                 >
-                                                    {n}
+                                                    Try again
                                                 </button>
-                                            )
-                                        )}
-                                        <button type="button" onClick={() => setPage(currentPage + 1)} disabled={currentPage === pageCount} className={pageBtn}>
-                                            Next
+                                            </td>
+                                        </tr>
+                                    ) : pageRows.length > 0 ? (
+                                        pageRows.map((r) => (
+                                            <tr key={r.id} className="hover:bg-gray-50 transition-colors">
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600">
+                                                    {new Date(r.date).toLocaleDateString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric" })}
+                                                </td>
+                                                <td className="px-6 py-4 whitespace-nowrap">
+                                                    <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${r.kind === "income" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
+                                                        {r.kind === "income" ? "Income" : "Expense"}
+                                                    </span>
+                                                </td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-800">{r.description}</td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600">{r.category}</td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600">{r.mode}</td>
+                                                <td className={`px-6 py-4 whitespace-nowrap text-right text-sm font-semibold ${r.kind === "income" ? "text-green-600" : "text-red-600"}`}>
+                                                    {r.kind === "income" ? "+" : "−"}{inr(r.amount)}
+                                                </td>
+                                            </tr>
+                                        ))
+                                    ) : (
+                                        <tr>
+                                            <td colSpan={6} className="px-6 py-12 text-center">
+                                                <Receipt className="mx-auto text-gray-300 mb-2" size={48} />
+                                                <p className="text-gray-500 font-medium">
+                                                    {recordFilter === "income"
+                                                        ? `No income recorded in ${monthLabel} ${selectedYear}`
+                                                        : recordFilter === "expense"
+                                                            ? `No expenses recorded in ${monthLabel} ${selectedYear}`
+                                                            : `No records for ${monthLabel} ${selectedYear}`}
+                                                </p>
+                                            </td>
+                                        </tr>
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
+
+                        {!recordsLoading && !recordsFailed && ledger.length > 0 && (
+                            <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-t border-gray-200">
+                                <p className="text-sm text-gray-500">
+                                    Showing <span className="font-medium">{(currentRecordPage - 1) * PAGE_SIZE + 1}</span>
+                                    {" – "}
+                                    <span className="font-medium">{Math.min(currentRecordPage * PAGE_SIZE, ledger.length)}</span>
+                                    {" of "}
+                                    <span className="font-medium">{ledger.length}</span>
+                                </p>
+                                <div className="flex flex-wrap items-center gap-1">
+                                    <button
+                                        onClick={() => setRecordPage(Math.max(1, currentRecordPage - 1))}
+                                        disabled={currentRecordPage === 1}
+                                        className="min-h-10 px-3 py-1.5 text-sm border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                                    >
+                                        Prev
+                                    </button>
+                                    {pageItems.map((page, idx) => page === "gap" ? (
+                                        <span key={`gap-${idx}`} aria-hidden="true" className="w-10 h-10 flex items-center justify-center text-sm text-gray-500 select-none">…</span>
+                                    ) : (
+                                        <button
+                                            key={page}
+                                            onClick={() => setRecordPage(page)}
+                                            aria-label={`Page ${page}`}
+                                            aria-current={currentRecordPage === page ? "page" : undefined}
+                                            className={`w-10 h-10 text-sm rounded-lg transition-colors ${
+                                                currentRecordPage === page
+                                                    ? "bg-rose-600 text-white"
+                                                    : "border border-gray-200 hover:bg-gray-50"
+                                            }`}
+                                        >
+                                            {page}
                                         </button>
-                                    </nav>
-                                )}
+                                    ))}
+                                    <button
+                                        onClick={() => setRecordPage(Math.min(recordPages, currentRecordPage + 1))}
+                                        disabled={currentRecordPage === recordPages}
+                                        className="min-h-10 px-3 py-1.5 text-sm border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                                    >
+                                        Next
+                                    </button>
+                                </div>
                             </div>
-                        </>
-                    )}
-                </Panel>
-            </div>
-        </MotionConfig>
+                        )}
+                    </div>
+                </>
+            ) : (
+                <div className="text-center py-12 text-gray-500">
+                    No data available for {monthLabel} {selectedYear}.
+                </div>
+            )}
+        </div>
     );
 }

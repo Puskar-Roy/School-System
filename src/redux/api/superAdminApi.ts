@@ -47,6 +47,7 @@ export interface UserSummary {
     transportOpted?: boolean;
     isActive: boolean;
     email: string;
+    profileImage?: string | null;
     role: 'TEACHER' | 'STUDENT' | 'PRINCIPAL' | 'ACCOUNTANT' | 'STAFF' | 'OTHER';
     primaryContact?: string;
     secondaryContact?: string | null;
@@ -211,6 +212,11 @@ export const superAdminApi = baseApi.injectEndpoints({
             query: ({ userId, ...body }) => ({ url: `/super-admin/users/${userId}/password`, method: 'PATCH', body }),
         }),
 
+        // Set any user's photo (image as a data URL); non-teaching staff included.
+        uploadUserPhoto: builder.mutation<{ success: boolean; userId: string; imageUrl: string }, { userId: string; imageUrl: string }>({
+            query: ({ userId, imageUrl }) => ({ url: `/super-admin/users/${userId}/profile-image`, method: 'POST', body: { imageUrl } }),
+        }),
+
         uploadProfileImage: builder.mutation<{ success: boolean; imageUrl: string }, { imageUrl: string }>({
             query: (body) => ({ url: '/upload/profile-image', method: 'POST', body }),
         }),
@@ -230,4 +236,5 @@ export const {
     useDeleteUserMutation,
     useChangeUserPasswordMutation,
     useUploadProfileImageMutation,
+    useUploadUserPhotoMutation,
 } = superAdminApi;

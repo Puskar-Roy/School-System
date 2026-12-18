@@ -122,15 +122,10 @@ export interface StudentExam {
 export interface ExamsResponse {
   exams: StudentExam[];
 }
-export interface StudentAdmitCard { id: string; issuedAt: string; fileUrl: string; svgUrl: string | null; examName: string; examDate: string; }
+export interface StudentAdmitCard { id: string; issuedAt: string; fileUrl: string; svgUrl: string | null; examName: string; examDate: string; releaseAt?: string | null; }
 
-export interface UpdateProfilePayload {
-  fullName?: string;
-  residentialAddress?: string;
-  primaryContact?: string;
-  secondaryContact?: string;
-  email?: string;
-}
+/** An admit card that is ready but not visible yet (GET /student/admit-cards/upcoming). */
+export interface UpcomingAdmitCard { id: string; examName: string; examDate: string; releaseAt: string; }
 
 // ─── Student Payment ────────────────────────────────────────────────
 
@@ -149,9 +144,12 @@ export interface MonthlyFeeRecord {
   otherFees: number;
   penalty: number;
   discount: number;
+  /** What is still owed on the month: 0 once it is paid. */
   totalAmount: number;
   isPaid: boolean;
+  /** Everything received for the month, including any annual-fee instalment (annualPaid). */
   paidAmount: number;
+  annualPaid?: number;
   paidAt: string | null;
   receiptUrl: string | null;
   paymentId: string | null;
@@ -215,6 +213,12 @@ export interface ReportCardExamStatus {
   completedSubjects: number;
   totalSubjects: number;
   /** True once every subject is fully entered for this exam. */
+  complete: boolean;
+  /** Where the principal's review stands. SCHEDULED: will be released at `scheduledAt`. */
+  status: 'DRAFT' | 'IN_REVIEW' | 'SCHEDULED' | 'PUBLISHED';
+  scheduledAt: string | null;
+  publishedAt: string | null;
+  /** True once the marks are complete and the principal has published them. */
   released: boolean;
 }
 
@@ -257,6 +261,7 @@ export const studentApi = baseApi.injectEndpoints({
       query: () => ({ url: '/student/exams', method: 'GET' }),
     }),
     getAdmitCards: builder.query<StudentAdmitCard[], void>({ query: () => ({ url: '/student/admit-cards', method: 'GET' }) }),
+    getUpcomingAdmitCards: builder.query<UpcomingAdmitCard[], void>({ query: () => ({ url: '/student/admit-cards/upcoming', method: 'GET' }) }),
 
     // Report card for the current session; refetched on every visit so newly released results appear.
     getReportCard: builder.query<StudentReportCard, void>({ query: () => ({ url: '/student/report-card', method: 'GET' }) }),
@@ -269,10 +274,6 @@ export const studentApi = baseApi.injectEndpoints({
         url: `/student/report-cards/${encodeURIComponent(session)}/${encodeURIComponent(classroomId)}`,
         method: 'GET',
       }),
-    }),
-
-    updateProfile: builder.mutation<StudentProfileResponse, UpdateProfilePayload>({
-      query: (body) => ({ url: '/student/update-profile', method: 'PATCH', body }),
     }),
 
     getMessageRecipients: builder.query<Array<{ id: string; name: string; role: string }>, void>({
@@ -301,10 +302,6 @@ export const studentApi = baseApi.injectEndpoints({
     getPaymentReceipt: builder.query<PaymentReceipt, string>({
       query: (paymentId) => ({ url: `/student/payments/${paymentId}/receipt`, method: 'GET' }),
     }),
-
-    uploadProfileImage: builder.mutation<{ success: boolean; imageUrl: string }, { imageUrl: string }>({
-      query: (body) => ({ url: '/upload/profile-image', method: 'POST', body }),
-    }),
   }),
 });
 
@@ -313,14 +310,13 @@ export const {
   useGetDashboardQuery,
   useGetExamsQuery,
   useGetAdmitCardsQuery,
+  useGetUpcomingAdmitCardsQuery,
   useGetReportCardQuery,
   useListReportCardsQuery,
   useGetReportCardForQuery,
-  useUpdateProfileMutation,
   useGetMessageRecipientsQuery,
   useGetMonthlyFeesQuery,
   useCreateRazorpayOrderMutation,
   useConfirmStudentPaymentMutation,
   useGetPaymentReceiptQuery,
-  useUploadProfileImageMutation,
 } = studentApi;

@@ -1,6 +1,8 @@
-NOTE (Nov 2026): Superseded where it conflicts by docs/portal-ui-standard.md, the standard for
-all portals after the Super Admin redesign (gradient summaries, sentence case, no hover lift,
-mobile drawer, pagination). Read that first.
+NOTE (Dec 2026): This is again the base design reference for every portal. The November 2026
+redesign was reverted at the client's request. Shared pieces, per-portal features and the
+mobile and popup rules are in docs/portal-ui-standard.md. The client also asked for NO gradients
+in the portals: use the solid colours below (the hero gradient described here is for the
+public landing pages only).
 
 DESIGN STYLE DOCUMENT - MLZS PORTAL
 =====================================

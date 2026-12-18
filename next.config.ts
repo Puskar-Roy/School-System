@@ -11,6 +11,8 @@ const nextConfig: NextConfig = {
       // Super Admin can only view finances; income and expense entry belongs to Accounts.
       { source: '/super-admin/income', destination: '/super-admin/financial', permanent: false },
       { source: '/super-admin/expenses', destination: '/super-admin/financial', permanent: false },
+      // Exams were folded into Results (client feedback, Dec 2026).
+      { source: '/student/exams', destination: '/student/results', permanent: false },
     ];
   },
   images: {

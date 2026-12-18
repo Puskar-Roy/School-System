@@ -1,125 +1,90 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
+import Image from "next/image";
+import { ArrowLeft, Loader2, Mail } from "lucide-react";
 import Link from "next/link";
-import { Check, Eye, EyeOff } from "lucide-react";
-import toast from "react-hot-toast";
-import { useResetPasswordMutation } from "@/redux/api/authApi";
-import { PageHeader, focusRing, inputClass, primaryBtn, secondaryBtn } from "@/components/student/ui";
+import toast from 'react-hot-toast';
+import { useForgotPasswordMutation } from "@/redux/api/authApi";
+import { useGetProfileQuery } from "@/redux/api/studentApi";
+import { apiErrorMessage } from "@/lib/apiError";
 
-const MIN_LENGTH = 8;
-
+// The server only changes a password with the one-time token from a reset email, so this page
+// sends that email to the student's login address. The link opens /reset-password.
 export default function ResetPasswordPage() {
-    const [newPassword, setNewPassword] = useState("");
-    const [confirmPassword, setConfirmPassword] = useState("");
-    const [show, setShow] = useState(false);
-    const [touched, setTouched] = useState(false);
-    const [loading, setLoading] = useState(false);
-    const router = useRouter();
-    const [resetPassword] = useResetPasswordMutation();
+    const { data: profile, isLoading, isError, refetch } = useGetProfileQuery();
+    const email = profile?.userEmail;
+    const [forgotPassword, { isLoading: sending }] = useForgotPasswordMutation();
+    const [sent, setSent] = useState(false);
 
-    const longEnough = newPassword.length >= MIN_LENGTH;
-    const matches = confirmPassword.length > 0 && newPassword === confirmPassword;
-    const mismatch = touched && confirmPassword.length > 0 && !matches;
-
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
-        setTouched(true);
-        if (!longEnough || !matches) return;
-
-        // If the student arrived here from an email link, use that token.
-        // Otherwise use the session token; the backend auth guard attaches the user to the request.
-        const urlToken = new URLSearchParams(window.location.search).get("token");
-        const token = urlToken ?? localStorage.getItem("accessToken");
-        if (!token) {
-            toast.error("Your session has ended. Log in again, then change your password.");
-            return;
-        }
-
-        setLoading(true);
+    const sendResetLink = async () => {
+        if (!email) return;
         try {
-            await resetPassword({ token, newPassword }).unwrap();
-            toast.success("Password changed.");
-            router.push("/student/profile");
+            await forgotPassword({ email }).unwrap();
+            setSent(true);
+            toast.success("Reset link requested. Check your email.");
         } catch (err: unknown) {
-            const e2 = err as { data?: { message?: string }; message?: string };
-            const msg = typeof e2?.data?.message === "string" ? e2.data.message : e2?.message;
-            toast.error(msg ? `Password not changed. ${msg}` : "Password not changed. Check your connection and try again.");
-        } finally {
-            setLoading(false);
+            toast.error(apiErrorMessage(err, "The reset link wasn't sent. Check your connection and try again."));
         }
     };
 
     return (
-        <div className="max-w-7xl space-y-6">
-            <PageHeader title="Change password" subtitle="You'll use the new password the next time you log in." crumb={{ href: "/student/profile", label: "Your profile" }} />
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
+            <div className="bg-white/90 backdrop-blur-sm rounded-2xl shadow-xl w-full max-w-2xl border border-white/50 overflow-hidden">
+                {/* Header */}
+                <div className="bg-blue-600 p-6 text-white">
+                    <Link href="/student/profile" className="flex items-center space-x-2 text-white/90 hover:text-white mb-4 transition-colors">
+                        <ArrowLeft size={20} />
+                        <span>Back to Profile</span>
+                    </Link>
+                    <div className="flex justify-center mb-4">
+                        <Image
+                            src="/MLZS_contents/Horizontal MLZS Logo.png"
+                            alt="Mount Litera Zee School"
+                            width={200}
+                            height={113}
+                            className="h-auto brightness-0 invert"
+                        />
+                    </div>
+                    <h1 className="text-2xl font-bold text-center">Reset Password</h1>
+                    <p className="text-center text-blue-100 mt-2">We&apos;ll email you a link to choose a new password</p>
+                </div>
 
-            <section className="max-w-xl overflow-hidden rounded-xl border border-gray-200 bg-white">
-                <form onSubmit={handleSubmit} noValidate>
-                    <div className="space-y-5 px-4 py-5 sm:px-6">
-                        <div>
-                            <div className="flex items-center justify-between">
-                                <label htmlFor="new-password" className="text-sm font-medium text-gray-700">New password</label>
-                                <button
-                                    type="button"
-                                    onClick={() => setShow((s) => !s)}
-                                    aria-pressed={show}
-                                    className={`inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-sm font-medium text-gray-600 hover:text-gray-900 ${focusRing}`}
-                                >
-                                    {show ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
-                                    {show ? "Hide" : "Show"}
-                                </button>
+                <div className="p-6 sm:p-8 space-y-5">
+                    {isError ? (
+                        <div role="alert" className="text-center">
+                            <p className="text-sm text-gray-600">Your login email couldn&apos;t be loaded. It might be a temporary problem — try again in a moment.</p>
+                            <button type="button" onClick={() => refetch()} className="mt-4 min-h-10 rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">
+                                Try again
+                            </button>
+                        </div>
+                    ) : (
+                        <>
+                            <div>
+                                <p className="text-sm font-medium text-gray-700">Login email</p>
+                                <p className="mt-1 break-all font-semibold text-gray-900">{isLoading ? "Loading..." : email ?? "—"}</p>
+                                <p className="mt-2 text-sm text-gray-500">If you can&apos;t open this email account, ask the school office to change your password for you.</p>
                             </div>
-                            <input
-                                id="new-password"
-                                type={show ? "text" : "password"}
-                                autoComplete="new-password"
-                                autoFocus
-                                value={newPassword}
-                                onChange={(e) => setNewPassword(e.target.value)}
-                                aria-describedby="password-rule"
-                                aria-invalid={touched && !longEnough}
-                                className={`${inputClass} mt-1.5`}
-                            />
-                            <p id="password-rule" className={`mt-1.5 inline-flex items-center gap-1.5 text-xs ${longEnough ? "text-emerald-700" : touched ? "text-red-700" : "text-gray-500"}`}>
-                                {longEnough && <Check size={14} aria-hidden="true" />}
-                                At least {MIN_LENGTH} characters
-                            </p>
-                        </div>
 
-                        <div>
-                            <label htmlFor="confirm-password" className="text-sm font-medium text-gray-700">Confirm new password</label>
-                            <input
-                                id="confirm-password"
-                                type={show ? "text" : "password"}
-                                autoComplete="new-password"
-                                value={confirmPassword}
-                                onChange={(e) => setConfirmPassword(e.target.value)}
-                                onBlur={() => confirmPassword && setTouched(true)}
-                                aria-describedby={mismatch ? "confirm-error" : undefined}
-                                aria-invalid={mismatch}
-                                className={`${inputClass} mt-1.5 ${mismatch ? "border-red-400 focus:border-red-500 focus:ring-red-500/30" : ""}`}
-                            />
-                            {mismatch && (
-                                <p id="confirm-error" className="mt-1.5 text-xs text-red-700">The two passwords don&apos;t match. Type the new password again.</p>
+                            {sent && (
+                                <div role="status" className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
+                                    Open the link in the email to choose a new password. It works for 1 hour. If the email hasn&apos;t arrived in a few minutes, check your spam folder or send it again. Only the newest link works.
+                                </div>
                             )}
-                            {matches && longEnough && (
-                                <p className="mt-1.5 inline-flex items-center gap-1.5 text-xs text-emerald-700">
-                                    <Check size={14} aria-hidden="true" />
-                                    Passwords match
-                                </p>
-                            )}
-                        </div>
-                    </div>
-                    <div className="flex flex-col-reverse gap-3 border-t border-gray-200 bg-gray-50 px-4 py-4 sm:flex-row sm:justify-end sm:px-6">
-                        <Link href="/student/profile" className={`${secondaryBtn} h-10`}>Cancel</Link>
-                        <button type="submit" disabled={loading} className={primaryBtn}>
-                            {loading ? "Changing password…" : "Change password"}
-                        </button>
-                    </div>
-                </form>
-            </section>
+
+                            <button
+                                type="button"
+                                onClick={sendResetLink}
+                                disabled={sending || !email}
+                                className="inline-flex w-full items-center justify-center gap-2 bg-blue-600 text-white py-3 rounded-lg font-semibold hover:bg-blue-700 transition-colors shadow-lg shadow-blue-200 disabled:opacity-50"
+                            >
+                                {sending ? <Loader2 size={18} className="animate-spin" aria-hidden="true" /> : <Mail size={18} aria-hidden="true" />}
+                                {sending ? "Sending..." : sent ? "Send the link again" : "Email me a reset link"}
+                            </button>
+                        </>
+                    )}
+                </div>
+            </div>
         </div>
     );
 }

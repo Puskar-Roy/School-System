@@ -1,381 +1,489 @@
 "use client";
 
-import { use, useId, useState } from "react";
+import { use, useMemo, useState } from "react";
+import { Calendar, Plus, Users, CheckCircle, Loader2, History, Pencil, X } from "lucide-react";
 import Link from "next/link";
-import { CalendarCheck, Check, Download, History, Lock, Plus } from "lucide-react";
-import toast from "react-hot-toast";
-import * as XLSX from "xlsx";
-import { Dialog, DialogHeader } from "@/components/ui/dialog";
-import {
-    useGetAttendanceByDateQuery,
-    useGetClassDetailsQuery,
-    useGetClassStudentsQuery,
-    useGetTeacherClassesQuery,
-    useGetTeacherProfileQuery,
-    useMarkAttendanceMutation,
-    type AttendanceByDateRecord,
-} from "@/redux/api/teacherApi";
-import { heroGradient } from "@/components/teacher/brand";
-import {
-    AttendanceBadge,
-    EmptyState,
-    FilterChips,
-    PageHeader,
-    Pager,
-    SearchBox,
-    Skeleton,
-    errorMessage,
-    focusRing,
-    initials,
-    paginate,
-    primaryBtn,
-    readAuthUser,
-    secondaryBtn,
-} from "@/components/teacher/ui";
+import toast from 'react-hot-toast';
+import { useGetAttendanceByDateQuery, useGetClassDetailsQuery, useGetClassStudentsQuery, useGetTeacherProfileQuery, useMarkAttendanceMutation } from "@/redux/api/teacherApi";
+import { apiErrorMessage } from "@/lib/apiError";
 import { todayLocal } from "@/lib/dates";
 import { byRoll, rollOf } from "@/lib/roll";
+import { paginate, readAuthUser } from "@/components/teacher/helpers";
+import { OldPager, OldPills, OldSearch } from "@/components/teacher/OldControls";
+import EditRegisterDialog, { editUntilText } from "@/components/teacher/EditRegisterDialog";
 
-type Filter = "ALL" | "PRESENT" | "ABSENT";
-
-// The backend groups attendance by the UTC calendar day, so "today" uses the same key.
-// Local date, not UTC: before 5:30 am in India the UTC date is still yesterday.
-const todayKey = () => todayLocal();
-
-function Switch({ on, onToggle, label }: { on: boolean; onToggle: () => void; label: string }) {
-    return (
-        <button
-            type="button"
-            role="switch"
-            aria-checked={on}
-            aria-label={label}
-            onClick={onToggle}
-            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full motion-safe:transition-colors ${focusRing} focus-visible:ring-offset-2 ${on ? "bg-emerald-600" : "bg-gray-300"}`}
-        >
-            <span className={`inline-block h-4 w-4 rounded-full bg-white shadow motion-safe:transition-transform ${on ? "translate-x-6" : "translate-x-1"}`} />
-        </button>
-    );
-}
+type RegisterFilter = "ALL" | "PRESENT" | "ABSENT";
 
 export default function AttendancePage({ params }: { params: Promise<{ id: string }> }) {
     const { id: classroomId } = use(params);
-    const titleId = useId();
+    const [isMarking, setIsMarking] = useState(false);
+    const [isConfirming, setIsConfirming] = useState(false);
+    const [isEditing, setIsEditing] = useState(false);
+
+    // Portal layouts render pages only after their auth check, so localStorage is readable here.
     const [{ teacherId }] = useState(readAuthUser);
-    const date = todayKey();
-    const dateLabel = new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" });
+
+    // Local date, not UTC: before 5:30 am in India the UTC date is still yesterday.
+    const date = todayLocal();
+    const todayLabel = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 
     const { data: profile, isLoading: profileLoading } = useGetTeacherProfileQuery();
-    const { data: myClasses = [] } = useGetTeacherClassesQuery();
     const { data: details } = useGetClassDetailsQuery(classroomId);
     const studentsQ = useGetClassStudentsQuery(classroomId);
-    const todayQ = useGetAttendanceByDateQuery({ classroomId, date });
-    const [markAttendance, { isLoading: saving }] = useMarkAttendanceMutation();
+    // Checked again every minute, so the Edit button goes away when the time for corrections runs out.
+    const todayQ = useGetAttendanceByDateQuery({ classroomId, date }, { pollingInterval: 60000, skipPollingIfUnfocused: true, refetchOnMountOrArgChange: true });
+    const [markAttendance, { isLoading: isSubmitting }] = useMarkAttendanceMutation();
 
-    const students = [...(studentsQ.data ?? [])].sort(byRoll);
-    const className = myClasses.find((c) => c.id === classroomId)?.name ?? details?.className ?? "Classroom";
+    const students = useMemo(() => [...(studentsQ.data ?? [])].sort(byRoll), [studentsQ.data]);
+    const studentsLoading = studentsQ.isLoading;
+
+    // Check if current teacher is class teacher of this classroom
     const isClassTeacher = profile?.classTeacherOf?.id === classroomId;
-    const records = [...(todayQ.data?.records ?? [])].map((r) => ({ ...r, rollNumber: r.rollNumber === "—" ? null : r.rollNumber })).sort(byRoll);
-    const markedToday = records.length > 0;
-    const loading = studentsQ.isLoading || todayQ.isLoading;
 
-    // Register list
-    const [filter, setFilter] = useState<Filter>("ALL");
+    // Today's register comes from the by-date endpoint. It is marked once; after that the class teacher
+    // can correct it until `editableUntil`.
+    const records = useMemo(
+        () => [...(todayQ.data?.records ?? [])].map((r) => ({ ...r, rollNumber: r.rollNumber === "—" ? null : r.rollNumber })).sort(byRoll),
+        [todayQ.data]
+    );
+    const markedToday = records.length > 0;
+    const canEdit = isClassTeacher && markedToday && !!todayQ.data?.editable;
+    const windowHours = todayQ.data?.editWindowHours;
+    const windowText = windowHours === undefined ? "a limited time" : windowHours < 1 ? `${Math.round(windowHours * 60)} minutes` : `${windowHours} ${windowHours === 1 ? "hour" : "hours"}`;
+    const registerLoading = studentsLoading || todayQ.isLoading;
+
+    // Local attendance toggle state (studentId -> boolean). Everyone starts present.
+    const [localAttendance, setLocalAttendance] = useState<Record<string, boolean>>({});
+
+    // Today's register list: filter, search and pages of 10.
+    const [filter, setFilter] = useState<RegisterFilter>("ALL");
     const [search, setSearch] = useState("");
     const [page, setPage] = useState(1);
-    const q = search.trim().toLowerCase();
-    const visible = records.filter((r) => (filter === "ALL" || r.status === filter) && (!q || r.fullName.toLowerCase().includes(q) || (rollOf(r) ?? "").toLowerCase().includes(q)));
-    const { pageCount, current, pageRows } = paginate(visible, page);
-
-    // Marking dialog: everyone starts present; the teacher switches off the absentees.
-    const [open, setOpen] = useState(false);
-    const [step, setStep] = useState<"mark" | "review">("mark");
-    const [absent, setAbsent] = useState<Set<string>>(new Set());
+    // Marking modal: find a student quickly.
     const [markSearch, setMarkSearch] = useState("");
-    const mq = markSearch.trim().toLowerCase();
-    const markRows = students.filter((s) => !mq || s.fullName.toLowerCase().includes(mq) || (rollOf(s) ?? "").toLowerCase().includes(mq));
-    const absentees = students.filter((s) => absent.has(s.id));
+
+    const toggleAttendance = (studentId: string) => {
+        setLocalAttendance(prev => ({ ...prev, [studentId]: !(prev[studentId] ?? true) }));
+    };
 
     const openMarking = () => {
-        setAbsent(new Set());
+        setLocalAttendance({});
         setMarkSearch("");
-        setStep("mark");
-        setOpen(true);
+        setIsMarking(true);
     };
-    const toggle = (id: string) =>
-        setAbsent((prev) => {
-            const next = new Set(prev);
-            if (next.has(id)) next.delete(id);
-            else next.add(id);
-            return next;
-        });
 
-    const save = async () => {
+    const handleInitialSubmit = () => {
+        setIsMarking(false);
+        setIsConfirming(true);
+    };
+
+    const absentees = students.filter(s => localAttendance[s.id] === false);
+
+    const handleFinalSubmit = async () => {
+        const entries = students.map(s => ({
+            studentId: s.id,
+            status: (localAttendance[s.id] ?? true) ? 'PRESENT' as const : 'ABSENT' as const,
+            teacherId,
+            classroomId,
+        }));
+
         try {
-            await markAttendance(
-                students.map((s) => ({ studentId: s.id, status: absent.has(s.id) ? ("ABSENT" as const) : ("PRESENT" as const), teacherId, classroomId }))
-            ).unwrap();
-            setOpen(false);
-            toast.success(`Attendance saved: ${students.length - absent.size} present, ${absent.size} absent.`);
+            await markAttendance(entries).unwrap();
+            setIsConfirming(false);
+            setLocalAttendance({});
+            toast.success(`Attendance saved: ${students.length - absentees.length} present, ${absentees.length} absent.`);
             todayQ.refetch();
             studentsQ.refetch();
         } catch (err) {
-            toast.error(errorMessage(err, "Attendance not saved. Check your connection and try again."));
-            setStep("mark");
+            toast.error(apiErrorMessage(err, "Attendance not saved. Check your connection and try again."));
+            setIsConfirming(false);
+            setIsMarking(true);
         }
     };
 
-    const download = () => {
-        const rows: (string | number)[][] = [["Roll", "Student", "Status", "Date"]];
-        if (markedToday) records.forEach((r) => rows.push([rollOf(r) ?? "", r.fullName, r.status === "PRESENT" ? "Present" : "Absent", date]));
-        else students.forEach((s) => rows.push([rollOf(s) ?? "", s.fullName, "Not marked", date]));
-        const sheet = XLSX.utils.aoa_to_sheet(rows);
-        const book = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(book, sheet, "Attendance");
-        XLSX.writeFile(book, `Attendance_${className.replace(/[^\w]+/g, "_")}_${date}.xlsx`);
-        toast.success("Register downloaded.");
-    };
+    const presentCount = students.filter(s => localAttendance[s.id] !== false).length;
+    const totalStudents = students.length;
 
-    const present = todayQ.data?.present ?? 0;
-    const absentCount = todayQ.data?.absent ?? 0;
-    const rate = markedToday ? Math.round((present / Math.max(1, records.length)) * 100) : null;
+    // Rows of today's list: the saved register when there is one, otherwise the class list as "Not Marked".
+    const rows = markedToday
+        ? records.map((r) => ({ key: r.studentId, roll: rollOf(r), name: r.fullName, status: r.status as string | null }))
+        : students.map((s) => ({ key: s.id, roll: rollOf(s), name: s.fullName, status: null as string | null }));
+
+    const q = search.trim().toLowerCase();
+    const visibleRows = rows.filter((r) => (filter === "ALL" || r.status === filter) && (!q || r.name.toLowerCase().includes(q) || (r.roll ?? "").toLowerCase().includes(q)));
+    const { pageCount, current, pageRows } = paginate(visibleRows, page);
+    const presentToday = todayQ.data?.present ?? 0;
+    const absentToday = todayQ.data?.absent ?? 0;
+    const rate = markedToday ? Math.round((presentToday / Math.max(1, records.length)) * 100) : null;
+    const mq = markSearch.trim().toLowerCase();
+    const markRows = students.filter((s) => !mq || s.fullName.toLowerCase().includes(mq) || (rollOf(s) ?? "").toLowerCase().includes(mq));
+
+    const statusBadge = (status: string | null) => (
+        <span className={`px-3 py-1 rounded-full text-xs font-bold ${status === 'PRESENT' ? 'bg-green-100 text-green-700' : status === 'ABSENT' ? 'bg-red-100 text-red-700' : 'bg-gray-100 text-gray-600'}`}>
+            {status === 'PRESENT' ? 'Present' : status === 'ABSENT' ? 'Absent' : 'Not Marked'}
+        </span>
+    );
+    const listReady = !registerLoading && !studentsQ.isError && !todayQ.isError && students.length > 0;
 
     return (
-        <div className="max-w-7xl space-y-6">
-            <PageHeader
-                title="Attendance"
-                crumb={{ href: `/teacher/classroom/${classroomId}`, label: className }}
-                subtitle={isClassTeacher ? "Mark the register once a day. A saved register can't be changed." : "Only the class teacher can mark attendance. You can view it here."}
-                actions={
-                    <>
-                        <Link href={`/teacher/classroom/${classroomId}/attendance/history`} className={`${secondaryBtn} h-10`}>
-                            <History size={16} aria-hidden="true" />
-                            History
-                        </Link>
-                        <button type="button" onClick={download} disabled={loading || students.length === 0} className={`${secondaryBtn} h-10`}>
-                            <Download size={16} aria-hidden="true" />
-                            Download
-                        </button>
-                        {!profileLoading && isClassTeacher && (
-                            <button type="button" onClick={openMarking} disabled={loading || markedToday || students.length === 0} className={primaryBtn}>
-                                {markedToday ? <Check size={18} aria-hidden="true" /> : <Plus size={18} aria-hidden="true" />}
-                                {markedToday ? "Marked for today" : "Mark attendance"}
-                            </button>
-                        )}
-                    </>
-                }
-            />
-
-            <section aria-labelledby="today-summary" className={`overflow-hidden rounded-xl shadow-sm ${heroGradient}`}>
-                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 pt-5 sm:px-6">
-                    <h2 id="today-summary" className="text-base font-semibold">Today, {dateLabel}</h2>
-                    <p className="text-sm text-slate-300">
-                        {loading ? <Skeleton onDark className="h-4 w-28 align-middle" /> : markedToday ? "Register saved" : "Not marked yet"}
-                    </p>
-                </div>
-                <dl className="grid grid-cols-1 gap-6 px-4 pb-6 pt-4 sm:px-6 lg:grid-cols-3">
-                    <div>
-                        <dt className="text-sm text-slate-300">Present</dt>
-                        <dd className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">
-                            {loading ? <Skeleton onDark className="h-7 w-12 align-middle" /> : markedToday ? present : <span className="text-slate-400">—</span>}
-                            {rate !== null && <span className="ml-2 text-sm font-normal text-emerald-300">{rate}%</span>}
-                        </dd>
-                    </div>
-                    <div>
-                        <dt className="text-sm text-slate-300">Absent</dt>
-                        <dd className={`mt-1 text-2xl font-semibold tracking-tight tabular-nums ${absentCount > 0 ? "text-rose-300" : ""}`}>
-                            {loading ? <Skeleton onDark className="h-7 w-12 align-middle" /> : markedToday ? absentCount : <span className="text-slate-400">—</span>}
-                        </dd>
-                    </div>
-                    <div>
-                        <dt className="text-sm text-slate-300">Students in class</dt>
-                        <dd className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">
-                            {loading ? <Skeleton onDark className="h-7 w-12 align-middle" /> : students.length}
-                        </dd>
-                    </div>
-                </dl>
-                {loading ? null : markedToday ? (
-                    <div aria-hidden="true" className="flex h-1.5 bg-white/10">
-                        <span className="bg-emerald-400" style={{ width: `${rate}%` }} />
-                        <span className="bg-rose-400" style={{ width: `${100 - (rate ?? 0)}%` }} />
-                    </div>
-                ) : null}
-            </section>
-
-            <section aria-labelledby="register-title" className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-                <div className="flex flex-col gap-3 border-b border-gray-200 px-4 py-4 sm:px-6 lg:flex-row lg:items-center lg:justify-between">
-                    <div>
-                        <h2 id="register-title" className="text-base font-semibold text-gray-900">Today&apos;s register</h2>
-                        {markedToday && (
-                            <div className="mt-2">
-                                <FilterChips
-                                    label="Show"
-                                    layoutId="teacher-register-filter"
-                                    value={filter}
-                                    onChange={(v) => { setFilter(v); setPage(1); }}
-                                    options={[
-                                        { value: "ALL", label: "All", count: records.length },
-                                        { value: "PRESENT", label: "Present", count: present },
-                                        { value: "ABSENT", label: "Absent", count: absentCount },
-                                    ]}
-                                />
+        <div className="space-y-6 relative">
+            {/* Modals. The overlay has m-0 because space-y-6 on the page would otherwise shorten it by 24px. */}
+            {(isMarking || isConfirming) && (
+                <div className="fixed inset-0 m-0 bg-black/50 z-40 flex items-center justify-center p-4">
+                    {isMarking && (
+                        <div role="dialog" aria-modal="true" aria-label="Mark attendance" className="bg-white rounded-xl shadow-2xl w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden">
+                            <div className="shrink-0 p-4 sm:p-6 border-b border-gray-100 flex justify-between items-center gap-3">
+                                <div>
+                                    <h2 className="text-xl font-bold text-gray-800">Mark Attendance</h2>
+                                    <p className="text-sm text-gray-500">{todayLabel}</p>
+                                </div>
+                                <button onClick={() => setIsMarking(false)} aria-label="Close" className="flex h-10 w-10 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-700 transition-colors">
+                                    <X size={22} />
+                                </button>
                             </div>
-                        )}
-                    </div>
-                    {markedToday && <SearchBox id="register-search" label="Search the register" value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder="Search by name or roll number" className="lg:w-72" />}
-                </div>
 
-                {loading ? (
-                    <div aria-hidden="true" className="space-y-3 px-4 py-5 sm:px-6">
-                        {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="block h-11 w-full" />)}
-                    </div>
-                ) : studentsQ.isError || todayQ.isError ? (
-                    <EmptyState
-                        title="Today's register couldn't be loaded."
-                        hint="It might be a temporary problem — try again in a moment."
-                        action={<button type="button" onClick={() => { studentsQ.refetch(); todayQ.refetch(); }} className={secondaryBtn}>Try again</button>}
-                    />
-                ) : students.length === 0 ? (
-                    <EmptyState icon={<CalendarCheck size={28} />} title="No students are enrolled in this class yet." />
-                ) : !markedToday ? (
-                    isClassTeacher ? (
-                        <EmptyState
-                            icon={<CalendarCheck size={28} />}
-                            title="Today's register hasn't been marked."
-                            hint="Everyone starts as present. Switch off the students who are absent, then review and save."
-                            action={<button type="button" onClick={openMarking} className={primaryBtn}>Mark attendance</button>}
-                        />
-                    ) : (
-                        <EmptyState
-                            icon={<Lock size={28} />}
-                            title="Today's register hasn't been marked."
-                            hint={`${details?.classTeacherName ?? "The class teacher"} marks attendance for this class. It will appear here once it's saved.`}
-                        />
-                    )
-                ) : visible.length === 0 ? (
-                    <EmptyState title={q ? `No students match “${search.trim()}”.` : "No students in this group."} action={<button type="button" onClick={() => { setSearch(""); setFilter("ALL"); }} className={secondaryBtn}>Show everyone</button>} />
-                ) : (
-                    <>
-                        <RegisterList rows={pageRows} />
-                        <Pager total={visible.length} page={current} pageCount={pageCount} onPage={setPage} />
-                    </>
-                )}
-            </section>
-
-            <Dialog open={open} onClose={() => !saving && setOpen(false)} labelledBy={titleId} className="sm:max-w-2xl">
-                <DialogHeader accent="emerald" id={titleId} title={step === "mark" ? "Mark attendance" : "Review and save"} subtitle={`${className}, ${dateLabel}`} onClose={() => !saving && setOpen(false)} />
-                {step === "mark" ? (
-                    <>
-                        <div className="flex flex-col gap-3 border-b border-gray-200 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-                            <SearchBox id="mark-search" label="Find a student" value={markSearch} onChange={setMarkSearch} placeholder="Find a student" className="sm:w-64" />
-                            <div className="flex gap-2">
-                                <button type="button" onClick={() => setAbsent(new Set())} className={secondaryBtn}>All present</button>
-                                <button type="button" onClick={() => setAbsent(new Set(students.map((s) => s.id)))} className={secondaryBtn}>All absent</button>
-                            </div>
-                        </div>
-                        <ul className="min-h-0 flex-1 divide-y divide-gray-100 overflow-y-auto">
-                            {markRows.length === 0 ? (
-                                <li className="px-6 py-10 text-center text-sm text-gray-500">No students match “{markSearch.trim()}”.</li>
-                            ) : (
-                                markRows.map((s) => {
-                                    const isPresent = !absent.has(s.id);
-                                    return (
-                                        <li key={s.id} className="flex items-center gap-3 px-4 py-3 sm:px-6">
-                                            <span className="w-10 shrink-0 text-sm tabular-nums text-gray-500">{rollOf(s) ?? "—"}</span>
-                                            <span className="min-w-0 flex-1 truncate text-sm font-medium text-gray-900">{s.fullName}</span>
-                                            <span className={`w-14 text-right text-sm font-medium ${isPresent ? "text-emerald-700" : "text-red-700"}`}>{isPresent ? "Present" : "Absent"}</span>
-                                            <Switch on={isPresent} onToggle={() => toggle(s.id)} label={`${s.fullName} present`} />
-                                        </li>
-                                    );
-                                })
-                            )}
-                        </ul>
-                        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 bg-gray-50 px-4 py-4 sm:px-6">
-                            <p className="text-sm tabular-nums text-gray-600">
-                                <span className="font-medium text-emerald-700">{students.length - absent.size} present</span>
-                                {", "}
-                                <span className={absent.size ? "font-medium text-red-700" : ""}>{absent.size} absent</span>
-                            </p>
-                            <button type="button" onClick={() => setStep("review")} className={primaryBtn}>Review</button>
-                        </div>
-                    </>
-                ) : (
-                    <>
-                        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6">
-                            <dl className="grid grid-cols-3 gap-3 text-center">
-                                {[
-                                    { label: "Present", value: students.length - absent.size, tone: "text-emerald-700" },
-                                    { label: "Absent", value: absent.size, tone: absent.size ? "text-red-700" : "text-gray-900" },
-                                    { label: "Total", value: students.length, tone: "text-gray-900" },
-                                ].map((f) => (
-                                    <div key={f.label} className="rounded-lg bg-gray-50 px-3 py-3 ring-1 ring-gray-100">
-                                        <dt className="text-xs text-gray-500">{f.label}</dt>
-                                        <dd className={`text-xl font-semibold tabular-nums ${f.tone}`}>{f.value}</dd>
+                            {!studentsLoading && students.length > 0 && (
+                                <div className="shrink-0 flex flex-col gap-3 border-b border-gray-100 px-4 sm:px-6 py-3 sm:flex-row sm:items-center sm:justify-between">
+                                    <OldSearch label="Find a student" value={markSearch} onChange={setMarkSearch} placeholder="Find a student..." className="sm:w-64" />
+                                    <div className="flex gap-2">
+                                        <button type="button" onClick={() => setLocalAttendance({})} className="min-h-10 flex-1 sm:flex-none px-3 text-sm font-medium rounded-lg border border-gray-200 text-gray-700 hover:bg-gray-50 transition-colors">
+                                            All present
+                                        </button>
+                                        <button type="button" onClick={() => setLocalAttendance(Object.fromEntries(students.map((s) => [s.id, false])))} className="min-h-10 flex-1 sm:flex-none px-3 text-sm font-medium rounded-lg border border-gray-200 text-gray-700 hover:bg-gray-50 transition-colors">
+                                            All absent
+                                        </button>
                                     </div>
-                                ))}
-                            </dl>
-                            <div>
-                                <p className="text-sm font-medium text-gray-900">{absentees.length ? "Absent today" : "Everyone is present."}</p>
-                                {absentees.length > 0 && (
-                                    <ul className="mt-2 flex flex-wrap gap-2">
-                                        {absentees.map((s) => (
-                                            <li key={s.id} className="rounded-full bg-red-50 px-2.5 py-1 text-sm text-red-800 ring-1 ring-red-100">
-                                                {rollOf(s) ? `${rollOf(s)}. ` : ""}
-                                                {s.fullName}
-                                            </li>
-                                        ))}
-                                    </ul>
+                                </div>
+                            )}
+
+                            <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+                                {studentsLoading ? (
+                                    <div className="flex justify-center py-12">
+                                        <Loader2 className="w-8 h-8 animate-spin text-emerald-500" />
+                                    </div>
+                                ) : students.length === 0 ? (
+                                    <div className="text-center py-12 text-gray-500">No students in this class.</div>
+                                ) : (
+                                    <div className="divide-y divide-gray-100">
+                                        {markRows.length === 0 && <p className="py-6 text-center text-sm text-gray-500">No students match &ldquo;{markSearch.trim()}&rdquo;.</p>}
+                                        {markRows.map((student) => {
+                                            const isPresent = localAttendance[student.id] !== false;
+                                            return (
+                                                <div key={student.id} className={`flex items-center justify-between gap-3 py-2.5 px-2 rounded-lg transition-colors ${isPresent ? '' : 'bg-red-50'}`}>
+                                                    <div className="flex items-center space-x-3 min-w-0">
+                                                        <div className="min-w-8 h-8 px-1 shrink-0 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center font-bold text-xs">
+                                                            {rollOf(student) ?? student.id.slice(-2).toUpperCase()}
+                                                        </div>
+                                                        <span className="font-medium text-gray-700 truncate">{student.fullName}</span>
+                                                    </div>
+                                                    <div className="flex items-center space-x-3 shrink-0">
+                                                        <span className={`text-sm font-semibold ${isPresent ? 'text-green-600' : 'text-red-600'}`}>
+                                                            {isPresent ? 'Present' : 'Absent'}
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            role="switch"
+                                                            aria-checked={isPresent}
+                                                            aria-label={`${student.fullName}: ${isPresent ? 'present' : 'absent'}`}
+                                                            onClick={() => toggleAttendance(student.id)}
+                                                            className="flex h-10 items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded-full"
+                                                        >
+                                                            <span className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${isPresent ? 'bg-green-500' : 'bg-gray-300'}`}>
+                                                                <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${isPresent ? 'translate-x-6' : 'translate-x-1'}`} />
+                                                            </span>
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
                                 )}
                             </div>
-                            <p className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2.5 text-sm text-amber-900 ring-1 ring-amber-100">
-                                <Lock size={15} aria-hidden="true" className="mt-0.5 shrink-0" />
-                                Once saved, today&apos;s register can&apos;t be changed.
-                            </p>
+
+                            <div className="shrink-0 p-4 sm:p-6 border-t border-gray-100 bg-gray-50 flex justify-between items-center gap-3">
+                                <span className="text-sm text-gray-500">
+                                    Present: <span className="font-bold text-green-600">{presentCount}</span> / {totalStudents}
+                                </span>
+                                <button
+                                    onClick={handleInitialSubmit}
+                                    disabled={students.length === 0}
+                                    className="min-h-10 bg-emerald-600 text-white px-6 py-2 rounded-lg font-semibold hover:bg-emerald-700 disabled:opacity-50 transition-colors"
+                                >
+                                    Save Attendance
+                                </button>
+                            </div>
                         </div>
-                        <div className="flex flex-col-reverse gap-3 border-t border-gray-200 bg-gray-50 px-4 py-4 sm:flex-row sm:justify-end sm:px-6">
-                            <button type="button" onClick={() => setStep("mark")} disabled={saving} className={`${secondaryBtn} h-10`}>Back to the register</button>
-                            <button type="button" onClick={save} disabled={saving} className={primaryBtn}>
-                                {saving ? "Saving…" : "Save attendance"}
+                    )}
+
+                    {isConfirming && (
+                        <div role="dialog" aria-modal="true" aria-label="Confirm attendance" className="bg-white rounded-xl shadow-2xl w-full max-w-md max-h-[90dvh] flex flex-col overflow-hidden text-center">
+                            <div className="shrink-0 px-6 pt-6">
+                                <h3 className="text-xl font-bold text-gray-800 mb-2">Confirm Submission?</h3>
+                                <p className="text-gray-500">
+                                    You can correct the register for {windowText} after you submit it. After that it can&apos;t be changed.
+                                </p>
+                            </div>
+
+                            {/* Review of who is absent before the register is saved */}
+                            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+                                <div className="rounded-lg bg-gray-50 border border-gray-100 p-4 text-left">
+                                    <p className="text-sm text-gray-600">
+                                        Present: <span className="font-bold text-green-600">{students.length - absentees.length}</span>
+                                        {" · "}Absent: <span className={`font-bold ${absentees.length ? 'text-red-600' : 'text-gray-700'}`}>{absentees.length}</span>
+                                        {" · "}Total: <span className="font-bold text-gray-800">{students.length}</span>
+                                    </p>
+                                    {absentees.length > 0 ? (
+                                        <ul className="mt-3 flex flex-wrap gap-2">
+                                            {absentees.map((s) => (
+                                                <li key={s.id} className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-medium text-red-700">
+                                                    {rollOf(s) ? `${rollOf(s)}. ` : ""}{s.fullName}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    ) : (
+                                        <p className="mt-2 text-sm font-medium text-green-600">Everyone is present.</p>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="shrink-0 flex gap-3 justify-center px-6 pb-6 pt-2">
+                                <button
+                                    onClick={() => { setIsConfirming(false); setIsMarking(true); }}
+                                    disabled={isSubmitting}
+                                    className="min-h-10 px-5 py-2 rounded-lg font-medium text-gray-600 hover:bg-gray-100 border border-gray-200 transition-all disabled:opacity-50"
+                                >
+                                    Edit
+                                </button>
+                                <button
+                                    onClick={handleFinalSubmit}
+                                    disabled={isSubmitting}
+                                    className="min-h-10 px-5 py-2 rounded-lg font-semibold text-white bg-green-600 hover:bg-green-700 transition-colors shadow-lg shadow-green-200 flex items-center gap-2 disabled:opacity-50"
+                                >
+                                    {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : null}
+                                    {isSubmitting ? 'Submitting...' : 'Confirm'}
+                                </button>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {isEditing && todayQ.data && (
+                <EditRegisterDialog classroomId={classroomId} dateLabel={todayLabel} register={todayQ.data} onClose={() => { setIsEditing(false); studentsQ.refetch(); }} />
+            )}
+
+            {/* Header */}
+            <div className="flex flex-wrap items-center justify-between gap-4">
+                <h1 className="text-3xl font-bold text-gray-800">Daily Attendance Log</h1>
+
+                <div className="flex flex-wrap items-center gap-3">
+                    <Link
+                        href={`/teacher/classroom/${classroomId}/attendance/history`}
+                        className="min-h-10 px-4 py-2.5 rounded-lg font-semibold shadow-sm transition-all flex items-center space-x-2 border border-gray-200 text-gray-700 bg-white hover:bg-gray-50"
+                    >
+                        <History size={18} />
+                        <span>Attendance History</span>
+                    </Link>
+
+                    {profileLoading ? null : isClassTeacher ? (
+                        canEdit ? (
+                            <button
+                                onClick={() => setIsEditing(true)}
+                                className="min-h-10 px-5 py-2.5 rounded-lg font-semibold shadow-md transition-all flex items-center space-x-2 bg-emerald-600 text-white shadow-emerald-200 hover:bg-emerald-700"
+                            >
+                                <Pencil size={18} />
+                                <span>Edit Attendance</span>
                             </button>
+                        ) : markedToday ? (
+                            <div className="flex items-center space-x-2 px-4 py-2.5 bg-green-50 text-green-700 border border-green-100 rounded-lg text-sm font-semibold">
+                                <CheckCircle size={16} />
+                                <span>Marked for today</span>
+                            </div>
+                        ) : (
+                            <button
+                                onClick={openMarking}
+                                disabled={registerLoading || students.length === 0}
+                                className="min-h-10 px-5 py-2.5 rounded-lg font-semibold shadow-md transition-all flex items-center space-x-2 bg-emerald-600 text-white shadow-emerald-200 hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                                <Plus size={20} />
+                                <span>Mark Attendance</span>
+                            </button>
+                        )
+                    ) : (
+                        <div className="flex items-center space-x-2 px-4 py-2 bg-gray-100 text-gray-600 rounded-lg text-sm font-medium">
+                            <CheckCircle size={16} className="shrink-0" />
+                            <span>View Only — Class Teacher can mark attendance</span>
                         </div>
+                    )}
+                </div>
+            </div>
+
+            {/* Stats Overview */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 lg:gap-6">
+                <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-100 flex items-center justify-between">
+                    <div>
+                        <p className="text-sm text-gray-500 font-medium">Total Students</p>
+                        <p className="text-2xl font-bold text-gray-800">{studentsLoading ? "—" : students.length}</p>
+                    </div>
+                    <div className="p-3 bg-blue-50 text-blue-600 rounded-lg">
+                        <Users size={24} />
+                    </div>
+                </div>
+                <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-100 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                        <p className="text-sm text-gray-500 font-medium">Class Teacher</p>
+                        <p className="text-lg font-bold text-gray-800 break-words">{details?.classTeacherName ?? '—'}</p>
+                    </div>
+                    <div className="p-3 bg-emerald-50 text-emerald-600 rounded-lg shrink-0">
+                        <CheckCircle size={24} />
+                    </div>
+                </div>
+                <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-100 flex items-center justify-between">
+                    <div>
+                        <p className="text-sm text-gray-500 font-medium">Class</p>
+                        <p className="text-lg font-bold text-gray-800">{details ? `${details.className} ${details.section}` : '—'}</p>
+                    </div>
+                    <div className="p-3 bg-purple-50 text-purple-600 rounded-lg">
+                        <Calendar size={24} />
+                    </div>
+                </div>
+            </div>
+
+            {/* Today's summary */}
+            <div className="bg-emerald-700 rounded-lg shadow-md p-5 sm:p-6 text-white">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                    <h2 className="text-lg font-bold">Today, {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</h2>
+                    <p className="text-sm text-emerald-100">{registerLoading ? "Loading..." : markedToday ? "Register saved" : "Not marked yet"}</p>
+                </div>
+                <div className="mt-4 grid grid-cols-3 gap-4">
+                    <div>
+                        <p className="text-sm text-emerald-100 font-medium">Present</p>
+                        <p className="font-bold text-2xl">
+                            {registerLoading || !markedToday ? "—" : presentToday}
+                            {rate !== null && <span className="ml-2 text-sm font-medium text-emerald-100">{rate}%</span>}
+                        </p>
+                    </div>
+                    <div>
+                        <p className="text-sm text-emerald-100 font-medium">Absent</p>
+                        <p className={`font-bold text-2xl ${absentToday > 0 ? "text-red-200" : ""}`}>{registerLoading || !markedToday ? "—" : absentToday}</p>
+                    </div>
+                    <div>
+                        <p className="text-sm text-emerald-100 font-medium">In class</p>
+                        <p className="font-bold text-2xl">{studentsLoading ? "—" : students.length}</p>
+                    </div>
+                </div>
+                {markedToday && !registerLoading && (
+                    <div aria-hidden="true" className="mt-5 flex h-2 overflow-hidden rounded-full bg-white/20">
+                        <span className="bg-white" style={{ width: `${rate}%` }} />
+                        <span className="bg-red-300" style={{ width: `${100 - (rate ?? 0)}%` }} />
+                    </div>
+                )}
+            </div>
+
+            {/* Today's register */}
+            <div className="bg-white rounded-xl shadow-md overflow-hidden border border-gray-100">
+                <div className="p-5 border-b border-gray-100">
+                    <h2 className="text-lg font-bold text-gray-800">Today&apos;s Attendance</h2>
+                </div>
+
+                {listReady && (
+                    <div className="flex flex-col gap-3 border-b border-gray-100 px-5 py-3 lg:flex-row lg:items-center lg:justify-between">
+                        {markedToday ? (
+                            <OldPills<RegisterFilter>
+                                label="Show"
+                                value={filter}
+                                onChange={(v) => { setFilter(v); setPage(1); }}
+                                options={[
+                                    { value: "ALL", label: "All", count: records.length },
+                                    { value: "PRESENT", label: "Present", count: presentToday },
+                                    { value: "ABSENT", label: "Absent", count: absentToday },
+                                ]}
+                            />
+                        ) : <span className="hidden lg:block" />}
+                        <OldSearch label="Search the register" value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder="Search by name or roll no..." className="lg:w-72" />
+                    </div>
+                )}
+
+                {registerLoading ? (
+                    <div className="flex justify-center py-12">
+                        <Loader2 className="w-8 h-8 animate-spin text-emerald-500" />
+                    </div>
+                ) : studentsQ.isError || todayQ.isError ? (
+                    <div className="text-center py-12 px-4 text-gray-500">
+                        <p className="font-medium">Today&apos;s register couldn&apos;t be loaded.</p>
+                        <p className="text-sm mt-1">It might be a temporary problem — try again in a moment.</p>
+                        <button
+                            onClick={() => { studentsQ.refetch(); todayQ.refetch(); }}
+                            className="mt-3 min-h-10 px-4 py-2 rounded-lg border border-gray-300 text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors"
+                        >
+                            Try again
+                        </button>
+                    </div>
+                ) : students.length === 0 ? (
+                    <div className="text-center py-12 text-gray-500">
+                        <Users size={40} className="mx-auto mb-3 text-gray-300" />
+                        <p className="font-medium">No students found in this class.</p>
+                    </div>
+                ) : (
+                    <>
+                        {!markedToday && (
+                            <p className="px-5 sm:px-6 py-3 text-sm text-gray-600 bg-amber-50 border-b border-amber-100">
+                                {isClassTeacher
+                                    ? "Today's register hasn't been marked. Everyone starts as present; switch off the students who are absent."
+                                    : `Today's register hasn't been marked. ${details?.classTeacherName ?? "The class teacher"} marks attendance for this class; it will appear here once it's saved.`}
+                            </p>
+                        )}
+                        {markedToday && isClassTeacher && todayQ.data?.editableUntil && (
+                            <p className="px-5 sm:px-6 py-3 text-sm text-gray-600 bg-gray-50 border-b border-gray-100">
+                                {canEdit
+                                    ? <>Something wrong? You can correct this register until <strong className="text-gray-800">{editUntilText(todayQ.data.editableUntil)}</strong>.</>
+                                    : `The time to correct this register ended at ${editUntilText(todayQ.data.editableUntil)}.`}
+                            </p>
+                        )}
+                        {visibleRows.length === 0 ? (
+                            <div className="px-6 py-10 text-center text-gray-500">
+                                <p>{q ? `No students match "${search.trim()}".` : "No students in this group."}</p>
+                                <button onClick={() => { setSearch(""); setFilter("ALL"); setPage(1); }} className="mt-3 min-h-10 px-4 py-2 rounded-lg border border-gray-300 text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors">
+                                    Show everyone
+                                </button>
+                            </div>
+                        ) : (
+                            <>
+                                {/* Phones: one row per student */}
+                                <ul className="divide-y divide-gray-100 md:hidden">
+                                    {pageRows.map((row) => (
+                                        <li key={row.key} className="flex items-center gap-3 px-4 py-3">
+                                            <span className="w-8 shrink-0 text-sm font-medium text-gray-500">{row.roll ?? '—'}</span>
+                                            <span className="min-w-0 flex-1 truncate text-sm font-bold text-gray-800">{row.name}</span>
+                                            {statusBadge(row.status)}
+                                        </li>
+                                    ))}
+                                </ul>
+                                {/* Tablets and up: table */}
+                                <table className="ac-table hidden md:table w-full">
+                                    <thead className="bg-gray-50">
+                                        <tr>
+                                            <th className="px-6 py-4 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider w-32">Roll No</th>
+                                            <th className="px-6 py-4 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Name</th>
+                                            <th className="px-6 py-4 text-right text-xs font-semibold text-gray-500 uppercase tracking-wider">Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-100">
+                                        {pageRows.map((row) => (
+                                            <tr key={row.key} className="hover:bg-gray-50 transition-colors">
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-600">{row.roll ?? '—'}</td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-gray-800">{row.name}</td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-right">{statusBadge(row.status)}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </>
+                        )}
+                        <OldPager total={visibleRows.length} page={current} pageCount={pageCount} onPage={setPage} />
                     </>
                 )}
-            </Dialog>
+            </div>
         </div>
-    );
-}
-
-function RegisterList({ rows }: { rows: (Omit<AttendanceByDateRecord, "rollNumber"> & { rollNumber: string | null })[] }) {
-    return (
-        <>
-            <ul className="divide-y divide-gray-100 xl:hidden">
-                {rows.map((r) => (
-                    <li key={r.studentId} className="flex items-center gap-3 px-4 py-3.5 sm:px-6">
-                        <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-xs font-semibold text-emerald-700">{initials(r.fullName)}</span>
-                        <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-medium text-gray-900">{r.fullName}</span>
-                            <span className="block text-sm tabular-nums text-gray-500">Roll {r.classRoll ?? r.rollNumber ?? "not set"}</span>
-                        </span>
-                        <AttendanceBadge status={r.status} />
-                    </li>
-                ))}
-            </ul>
-            <table className="hidden w-full text-left text-sm xl:table">
-                <thead className="border-b border-gray-200 bg-gray-50 text-gray-600">
-                    <tr>
-                        <th scope="col" className="w-24 px-6 py-3 font-medium">Roll</th>
-                        <th scope="col" className="px-6 py-3 font-medium">Student</th>
-                        <th scope="col" className="px-6 py-3 font-medium">Status</th>
-                    </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                    {rows.map((r) => (
-                        <tr key={r.studentId} className="hover:bg-gray-50">
-                            <td className="px-6 py-3 tabular-nums text-gray-600">{r.classRoll ?? r.rollNumber ?? "—"}</td>
-                            <td className="px-6 py-3 font-medium text-gray-900">{r.fullName}</td>
-                            <td className="px-6 py-3"><AttendanceBadge status={r.status} /></td>
-                        </tr>
-                    ))}
-                </tbody>
-            </table>
-        </>
     );
 }

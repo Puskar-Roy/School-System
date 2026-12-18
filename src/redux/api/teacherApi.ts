@@ -78,25 +78,6 @@ export interface MessageRecipient {
   role: string;
 }
 
-export interface UpdateTeacherProfilePayload {
-  fullName?: string;
-  email?: string;
-  primaryContact?: string;
-  dob?: string;
-  gender?: string;
-  residentialAddress?: string;
-  employeeId?: string;
-  highestQualification?: string;
-  salary?: string;
-  nationality?: string;
-  caste?: string;
-  isPwd?: boolean;
-  aadharNo?: string;
-  identificationMark?: string;
-  secondaryContact?: string;
-  bloodGroup?: string;
-}
-
 export interface MarkAttendanceEntry {
   studentId: string;
   status: 'PRESENT' | 'ABSENT';
@@ -139,6 +120,35 @@ export interface AttendanceByDateResponse {
   present: number;
   absent: number;
   records: AttendanceByDateRecord[];
+  /** When the register was first saved; null when it isn't marked. */
+  markedAt: string | null;
+  /** The register can be corrected until this time; null when it isn't marked. */
+  editableUntil: string | null;
+  editWindowHours: number;
+  /** True while the edit window is open. Only the class teacher may save changes. */
+  editable: boolean;
+}
+
+export interface UpdateAttendanceResponse {
+  date: string;
+  updated: number;
+  markedAt: string;
+  editableUntil: string;
+  editWindowHours: number;
+}
+
+export interface SubjectTeacher {
+  id: string;
+  fullName: string;
+  employeeId: string;
+}
+
+/** Subjects of a class with their teachers, for its class teacher. */
+export interface ClassSubjectAssignments {
+  classroomId: string;
+  subjects: Array<{ id: string; name: string; teachers: SubjectTeacher[] }>;
+  /** Active teachers who can be assigned. */
+  availableTeachers: SubjectTeacher[];
 }
 
 // Exam Types
@@ -285,10 +295,6 @@ export const teacherApi = baseApi.injectEndpoints({
       query: () => ({ url: '/teacher/full-profile', method: 'GET' }),
     }),
 
-    updateTeacherProfile: builder.mutation<{ id: string; fullName: string }, UpdateTeacherProfilePayload>({
-      query: (body) => ({ url: '/teacher/update-profile', method: 'PATCH', body }),
-    }),
-
     getTeacherClasses: builder.query<TeacherClass[], void>({
       query: () => ({ url: '/teacher/my-classes', method: 'GET' }),
     }),
@@ -311,6 +317,14 @@ export const teacherApi = baseApi.injectEndpoints({
 
     markAttendance: builder.mutation<{ count: number }, MarkAttendanceEntry[]>({
       query: (body) => ({ url: '/operations/attendance', method: 'POST', body }),
+      invalidatesTags: (_result, _error, body) => (body[0] ? [{ type: 'Attendance', id: body[0].classroomId }] : []),
+    }),
+
+    // Correct a saved register inside its edit window. Send only the students whose status changed.
+    updateAttendance: builder.mutation<UpdateAttendanceResponse, { classroomId: string; date: string; entries: Array<{ studentId: string; status: 'PRESENT' | 'ABSENT' }> }>({
+      query: ({ classroomId, date, entries }) => ({ url: `/operations/attendance/${classroomId}/${date}`, method: 'PATCH', body: entries }),
+      // Also after a refusal: the window may have closed, so the page must show the current state.
+      invalidatesTags: (_result, _error, { classroomId }) => [{ type: 'Attendance', id: classroomId }],
     }),
 
     getAttendanceHistory: builder.query<AttendanceHistoryResponse, { classroomId: string; month?: number; year?: number }>({
@@ -321,6 +335,7 @@ export const teacherApi = baseApi.injectEndpoints({
         if (year) params.set('year', String(year));
         return { url: `/operations/attendance/${classroomId}/history?${params.toString()}`, method: 'GET' };
       },
+      providesTags: (_result, _error, { classroomId }) => [{ type: 'Attendance', id: classroomId }],
     }),
 
     getAttendanceByDate: builder.query<AttendanceByDateResponse, { classroomId: string; date: string }>({
@@ -328,10 +343,22 @@ export const teacherApi = baseApi.injectEndpoints({
         url: `/operations/attendance/${classroomId}/${date}`,
         method: 'GET',
       }),
+      providesTags: (_result, _error, { classroomId }) => [{ type: 'Attendance', id: classroomId }],
     }),
 
-    uploadProfileImage: builder.mutation<{ success: boolean; imageUrl: string }, { imageUrl: string }>({
-      query: (body) => ({ url: '/upload/profile-image', method: 'POST', body }),
+    // Subjects and their teachers; the class teacher of the class manages these.
+    getClassSubjectAssignments: builder.query<ClassSubjectAssignments, string>({
+      query: (classroomId) => ({ url: `/teacher/class/${classroomId}/subject-assignments`, method: 'GET' }),
+      providesTags: (_result, _error, classroomId) => [{ type: 'SubjectAssignments', id: classroomId }],
+    }),
+    addClassSubject: builder.mutation<unknown, { classroomId: string; subjectName: string; teacherIds: string[] }>({
+      query: ({ classroomId, ...body }) => ({ url: `/teacher/class/${classroomId}/subjects`, method: 'POST', body }),
+      invalidatesTags: (_result, _error, { classroomId }) => [{ type: 'SubjectAssignments', id: classroomId }, 'ClassAssessments'],
+    }),
+    // teacherIds replaces the subject's whole teacher list.
+    updateClassSubject: builder.mutation<unknown, { classroomId: string; subjectId: string; name?: string; teacherIds?: string[] }>({
+      query: ({ classroomId, subjectId, ...body }) => ({ url: `/teacher/class/${classroomId}/subjects/${subjectId}`, method: 'PATCH', body }),
+      invalidatesTags: (_result, _error, { classroomId }) => [{ type: 'SubjectAssignments', id: classroomId }, 'ClassAssessments'],
     }),
 
     // Get exams for a classroom
@@ -377,16 +404,18 @@ export const teacherApi = baseApi.injectEndpoints({
 
 export const {
   useGetTeacherProfileQuery,
-  useUpdateTeacherProfileMutation,
   useGetTeacherClassesQuery,
   useGetClassDetailsQuery,
   useGetClassStudentsQuery,
   useLazyGetClassStudentsQuery,
   useGetMessageRecipientsQuery,
   useMarkAttendanceMutation,
+  useUpdateAttendanceMutation,
+  useGetClassSubjectAssignmentsQuery,
+  useAddClassSubjectMutation,
+  useUpdateClassSubjectMutation,
   useGetAttendanceHistoryQuery,
   useGetAttendanceByDateQuery,
-  useUploadProfileImageMutation,
   useGetClassroomExamsQuery,
   useGetTeacherSubjectsQuery,
   useGetStudentMarksQuery,
